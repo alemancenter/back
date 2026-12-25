@@ -2,9 +2,11 @@ package users
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 
+	"github.com/imanjo/fiber-api/internal/config"
 	"github.com/imanjo/fiber-api/internal/models"
 	"github.com/imanjo/fiber-api/internal/services"
 	"github.com/imanjo/fiber-api/internal/utils"
@@ -22,6 +24,81 @@ func New(svc services.UserService, notification services.NotificationService) *H
 	return &Handler{svc: svc, notification: notification}
 }
 
+// serviceError answers 403 when the caller lacks the authority for a change.
+func serviceError(c *fiber.Ctx, err error) error {
+	if errors.Is(err, services.ErrForbidden) {
+		return utils.Forbidden(c, err.Error())
+	}
+	return utils.InternalError(c, err.Error())
+}
+
+// teamMember is what the public may see about staff. Adding a field here
+// publishes it, so never put contact or account data in it.
+type teamMember struct {
+	ID              uint     `json:"id"`
+	Name            string   `json:"name"`
+	JobTitle        *string  `json:"job_title,omitempty"`
+	Bio             *string  `json:"bio,omitempty"`
+	ProfilePhotoURL string   `json:"profile_photo_url,omitempty"`
+	Roles           []string `json:"roles"`
+}
+
+var teamRoles = map[string]bool{
+	"admin": true, "administrator": true, "super admin": true, "superadmin": true,
+	"supervisor": true, "moderator": true,
+	"مشرف": true, "مدير": true, "ادمن": true, "إدمن": true,
+}
+
+func teamMembers(users []models.User, storageURL, role string) []teamMember {
+	team := []teamMember{}
+	for _, u := range users {
+		var roles []string
+		matches := false
+		for _, r := range u.Roles {
+			if teamRoles[strings.ToLower(strings.TrimSpace(r.Name))] {
+				roles = append(roles, r.Name)
+				matches = matches || role == "" || strings.EqualFold(r.Name, role)
+			}
+		}
+		if !matches {
+			continue
+		}
+		photo := ""
+		if u.ProfilePhotoPath != nil && *u.ProfilePhotoPath != "" {
+			photo = *u.ProfilePhotoPath
+			if !strings.HasPrefix(photo, "https://") && !strings.HasPrefix(photo, "http://") {
+				photo = storageURL + "/" + photo
+			}
+		}
+		team = append(team, teamMember{ID: u.ID, Name: u.Name, JobTitle: u.JobTitle, Bio: u.Bio, ProfilePhotoURL: photo, Roles: roles})
+	}
+	return team
+}
+
+// memberResult is one row of the recipient picker.
+type memberResult struct {
+	ID               uint    `json:"id"`
+	Name             string  `json:"name"`
+	Email            string  `json:"email,omitempty"`
+	ProfilePhotoPath *string `json:"profile_photo_path,omitempty"`
+}
+
+func canSeeEmails(caller *models.User) bool {
+	return caller != nil && (caller.IsAdmin() || caller.HasPermission("manage users"))
+}
+
+func searchResults(users []models.User, caller *models.User) []memberResult {
+	results := make([]memberResult, 0, len(users))
+	for _, u := range users {
+		row := memberResult{ID: u.ID, Name: u.Name, ProfilePhotoPath: u.ProfilePhotoPath}
+		if canSeeEmails(caller) {
+			row.Email = u.Email
+		}
+		results = append(results, row)
+	}
+	return results
+}
+
 // Team returns the public team page — only users with admin/supervisor/moderator roles.
 // No authentication required.
 // @Summary Public Team List
@@ -35,35 +112,19 @@ func (h *Handler) Team(c *fiber.Ctx) error {
 	search := c.Query("search")
 	role := c.Query("role")
 
-	// Fetch all matching users (no pagination — team list is small)
-	allUsers, _, err := h.svc.List(search, "", "", "", 500, 0)
+	users, err := h.svc.ListByRoles(search, teamRoleNames())
 	if err != nil {
 		return utils.InternalError(c)
 	}
+	return utils.Success(c, "success", teamMembers(users, config.Get().Storage.URL, role))
+}
 
-	allowedRoles := map[string]bool{
-		"admin": true, "administrator": true, "super admin": true, "superadmin": true,
-		"supervisor": true, "moderator": true,
-		"مشرف": true, "مدير": true, "ادمن": true, "إدمن": true,
+func teamRoleNames() []string {
+	names := make([]string, 0, len(teamRoles))
+	for name := range teamRoles {
+		names = append(names, name)
 	}
-
-	var team []models.User
-	for _, u := range allUsers {
-		for _, r := range u.Roles {
-			n := strings.ToLower(strings.TrimSpace(r.Name))
-			if allowedRoles[n] {
-				// Apply optional role filter from query param
-				if role == "" || strings.EqualFold(r.Name, role) {
-					team = append(team, u)
-				}
-				break
-			}
-		}
-	}
-	if team == nil {
-		team = []models.User{}
-	}
-	return utils.Success(c, "success", team)
+	return names
 }
 
 // List returns a paginated list of users
@@ -129,11 +190,12 @@ func (h *Handler) Activity(c *fiber.Ctx) error {
 // @Router /dashboard/users/search [get]
 func (h *Handler) Search(c *fiber.Ctx) error {
 	q := c.Query("search", c.Query("q", ""))
-	users, err := h.svc.Search(q)
+	caller, _ := c.Locals("user").(*models.User)
+	users, err := h.svc.Search(q, canSeeEmails(caller))
 	if err != nil {
 		return utils.InternalError(c)
 	}
-	return utils.Success(c, "success", users)
+	return utils.Success(c, "success", searchResults(users, caller))
 }
 
 // Show returns a single user
@@ -200,7 +262,7 @@ func (h *Handler) Create(c *fiber.Ctx) error {
 		if err.Error() == "البريد الإلكتروني مستخدم بالفعل" {
 			return utils.ValidationError(c, map[string]string{"email": err.Error()})
 		}
-		return utils.InternalError(c, err.Error())
+		return serviceError(c, err)
 	}
 
 	return utils.Created(c, "تم إنشاء المستخدم بنجاح", user)
@@ -243,7 +305,7 @@ func (h *Handler) Update(c *fiber.Ctx) error {
 
 	user, err := h.svc.Update(id, &req, callerID)
 	if err != nil {
-		return utils.InternalError(c, err.Error())
+		return serviceError(c, err)
 	}
 
 	return utils.Success(c, "تم تحديث المستخدم بنجاح", user)
@@ -291,7 +353,7 @@ func (h *Handler) UpdateRolesPermissions(c *fiber.Ctx) error {
 		if err == services.ErrNotFound {
 			return utils.NotFound(c)
 		}
-		return utils.InternalError(c, err.Error())
+		return serviceError(c, err)
 	}
 
 	if h.notification != nil {
@@ -339,7 +401,7 @@ func (h *Handler) Delete(c *fiber.Ctx) error {
 		if err == services.ErrNotFound {
 			return utils.NotFound(c)
 		}
-		return utils.InternalError(c, err.Error())
+		return serviceError(c, err)
 	}
 
 	return utils.Success(c, "تم حذف المستخدم بنجاح", nil)
@@ -375,7 +437,7 @@ func (h *Handler) BulkDelete(c *fiber.Ctx) error {
 
 	deletedCount, err := h.svc.BulkDelete(req.IDs, callerID)
 	if err != nil {
-		return utils.InternalError(c, err.Error())
+		return serviceError(c, err)
 	}
 
 	return utils.Success(c, "تم حذف المستخدمين المحددين", services.BulkDeleteUsersResponse{Deleted: deletedCount})
@@ -416,7 +478,7 @@ func (h *Handler) UpdateStatus(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateStatus(req.IDs, req.Status, callerID); err != nil {
-		return utils.InternalError(c, err.Error())
+		return serviceError(c, err)
 	}
 
 	return utils.Success(c, "تم تحديث حالة المستخدمين بنجاح", nil)

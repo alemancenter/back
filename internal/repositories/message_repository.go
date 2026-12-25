@@ -22,10 +22,15 @@ type MessageRepository interface {
 	SoftDeleteMessage(msgID uint64, userID uint) error
 }
 
-type messageRepository struct{}
+type messageRepository struct{ db func() *gorm.DB }
 
 func NewMessageRepository() MessageRepository {
-	return &messageRepository{}
+	return &messageRepository{db: func() *gorm.DB { return database.DB() }}
+}
+
+// NewMessageRepositoryWithDB binds the repository to one connection (tests).
+func NewMessageRepositoryWithDB(db *gorm.DB) MessageRepository {
+	return &messageRepository{db: func() *gorm.DB { return db }}
 }
 
 func applyMessageFilters(query *gorm.DB, search string, importantOnly bool) *gorm.DB {
@@ -47,14 +52,21 @@ func messageListQuery(db *gorm.DB) *gorm.DB {
 		Joins("LEFT JOIN users AS conversation_user2 ON conversation_user2.id = conversations.user2_id")
 }
 
+// messagePartyColumns keeps phone numbers and account data out of messages.
+func messagePartyColumns(db *gorm.DB) *gorm.DB {
+	return db.Select("id", "name", "email", "profile_photo_path")
+}
+
 func preloadMessageUsers(query *gorm.DB) *gorm.DB {
-	return query.Preload("Sender").Preload("Conversation.User1").Preload("Conversation.User2")
+	return query.Preload("Sender", messagePartyColumns).
+		Preload("Conversation.User1", messagePartyColumns).
+		Preload("Conversation.User2", messagePartyColumns)
 }
 
 func (r *messageRepository) ListInbox(userID uint, search string, importantOnly bool, offset, limit int) ([]models.Message, int64, error) {
 	var msgs []models.Message
 	var total int64
-	db := database.DB()
+	db := r.db()
 
 	query := messageListQuery(db).
 		Where("(conversations.user1_id = ? OR conversations.user2_id = ?)", userID, userID).
@@ -72,7 +84,7 @@ func (r *messageRepository) ListInbox(userID uint, search string, importantOnly 
 func (r *messageRepository) ListSent(userID uint, search string, importantOnly bool, offset, limit int) ([]models.Message, int64, error) {
 	var msgs []models.Message
 	var total int64
-	db := database.DB()
+	db := r.db()
 
 	query := messageListQuery(db).
 		Where("messages.sender_id = ? AND messages.is_draft = ? AND messages.is_deleted = ?", userID, false, false)
@@ -88,7 +100,7 @@ func (r *messageRepository) ListSent(userID uint, search string, importantOnly b
 func (r *messageRepository) ListDrafts(userID uint, search string, importantOnly bool, offset, limit int) ([]models.Message, int64, error) {
 	var msgs []models.Message
 	var total int64
-	db := database.DB()
+	db := r.db()
 
 	query := messageListQuery(db).
 		Where("messages.sender_id = ? AND messages.is_draft = ? AND messages.is_deleted = ?", userID, true, false)
@@ -102,7 +114,7 @@ func (r *messageRepository) ListDrafts(userID uint, search string, importantOnly
 }
 
 func (r *messageRepository) Stats(userID uint) (map[string]int64, error) {
-	db := database.DB()
+	db := r.db()
 	stats := map[string]int64{"inbox": 0, "unread": 0, "sent": 0, "drafts": 0, "important": 0, "today": 0}
 	var inboxCount, unreadCount, sentCount, draftsCount, importantCount, todayCount int64
 	participant := "messages.conversation_id IN (SELECT id FROM conversations WHERE user1_id = ? OR user2_id = ?)"
@@ -136,7 +148,7 @@ func (r *messageRepository) Stats(userID uint) (map[string]int64, error) {
 
 func (r *messageRepository) FindOrCreateConversation(user1ID, user2ID uint) (*models.Conversation, error) {
 	var conv models.Conversation
-	db := database.DB()
+	db := r.db()
 
 	err := db.Where(
 		"(user1_id = ? AND user2_id = ?) OR (user1_id = ? AND user2_id = ?)",
@@ -159,24 +171,25 @@ func (r *messageRepository) FindOrCreateConversation(user1ID, user2ID uint) (*mo
 }
 
 func (r *messageRepository) CreateMessage(msg *models.Message) error {
-	return database.DB().Create(msg).Error
+	return r.db().Create(msg).Error
 }
 
 func (r *messageRepository) GetMessage(msgID uint64, userID uint) (*models.Message, error) {
 	var msg models.Message
-	err := database.DB().
+	err := r.db().
 		Joins("JOIN conversations ON conversations.id = messages.conversation_id").
 		Where("messages.id = ?", msgID).
 		Where("(conversations.user1_id = ? OR conversations.user2_id = ?)", userID, userID).
-		Preload("Sender").
-		Preload("Conversation.User1").
-		Preload("Conversation.User2").
+		Where("(messages.is_draft = ? OR messages.sender_id = ?)", false, userID).
+		Preload("Sender", messagePartyColumns).
+		Preload("Conversation.User1", messagePartyColumns).
+		Preload("Conversation.User2", messagePartyColumns).
 		First(&msg).Error
 	return &msg, err
 }
 
 func (r *messageRepository) MarkAsRead(msgID uint64, userID uint) error {
-	return database.DB().Exec(
+	return r.db().Exec(
 		"UPDATE messages SET `read` = 1 WHERE id = ? AND sender_id != ? AND conversation_id IN (SELECT id FROM conversations WHERE user1_id = ? OR user2_id = ?)",
 		msgID, userID, userID, userID,
 	).Error
@@ -187,12 +200,12 @@ func (r *messageRepository) ToggleImportant(msgID uint64, userID uint) error {
 	if err != nil {
 		return err
 	}
-	return database.DB().Exec("UPDATE messages SET is_important = ? WHERE id = ?", !msg.IsImportant, msg.ID).Error
+	return r.db().Exec("UPDATE messages SET is_important = ? WHERE id = ?", !msg.IsImportant, msg.ID).Error
 }
 
 func (r *messageRepository) SoftDeleteMessage(msgID uint64, userID uint) error {
-	return database.DB().Exec(
-		"UPDATE messages SET is_deleted = 1 WHERE id = ? AND (sender_id = ? OR conversation_id IN (SELECT id FROM conversations WHERE user1_id = ? OR user2_id = ?))",
-		msgID, userID, userID, userID,
+	return r.db().Exec(
+		"UPDATE messages SET is_deleted = 1 WHERE id = ? AND (sender_id = ? OR is_draft = 0) AND (sender_id = ? OR conversation_id IN (SELECT id FROM conversations WHERE user1_id = ? OR user2_id = ?))",
+		msgID, userID, userID, userID, userID,
 	).Error
 }

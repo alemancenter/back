@@ -17,12 +17,14 @@ type UserRepository interface {
 	CountByEmail(email string) (int64, error)
 	List(search, status, role, emailVerified string, limit, offset int) ([]models.User, int64, error)
 	GetUserActivity(userID uint64, limit int) (*UserActivityData, error)
-	Search(query string, limit int) ([]models.User, error)
+	Search(query string, matchEmails bool, limit int) ([]models.User, error)
+	ListByRoles(search string, roles []string) ([]models.User, error)
 	Create(user *models.User) error
 	FindByEmail(email string) (*models.User, error)
 	FindByID(id uint64) (*models.User, error)
 	FindByGoogleID(googleID string) (*models.User, error)
 	FindByEmailOrGoogleID(email string, googleID string) (*models.User, error)
+	FindByFacebookID(facebookID string) (*models.User, error)
 	FindByEmailOrFacebookID(email string, facebookID string) (*models.User, error)
 	Update(user *models.User) error
 	UpdateFields(id uint, fields map[string]interface{}) error
@@ -161,12 +163,28 @@ func (r *userRepository) GetUserActivity(userID uint64, limit int) (*UserActivit
 	return result, nil
 }
 
-func (r *userRepository) Search(query string, limit int) ([]models.User, error) {
-	db := r.GetDB()
+func (r *userRepository) Search(query string, matchEmails bool, limit int) ([]models.User, error) {
+	db := r.GetDB().Select("id, name, email, profile_photo_path")
 	var users []models.User
-	err := db.Select("id, name, email, profile_photo_path").
-		Where("name LIKE ? OR email LIKE ?", "%"+query+"%", "%"+query+"%").
-		Limit(limit).Find(&users).Error
+	if matchEmails {
+		db = db.Where("name LIKE ? OR email LIKE ?", "%"+query+"%", "%"+query+"%")
+	} else {
+		db = db.Where("name LIKE ? OR email = ?", "%"+query+"%", query)
+	}
+	err := db.Limit(limit).Find(&users).Error
+	return users, err
+}
+
+// ListByRoles returns every user holding one of the roles (names in lower case).
+func (r *userRepository) ListByRoles(search string, roles []string) ([]models.User, error) {
+	var users []models.User
+	query := r.GetDB().Preload("Roles").Where(
+		"users.id IN (SELECT mhr.model_id FROM model_has_roles mhr JOIN roles r ON r.id = mhr.role_id WHERE mhr.model_type = ? AND LOWER(TRIM(r.name)) IN ?)",
+		"App\\Models\\User", roles)
+	if search != "" {
+		query = query.Where("users.name LIKE ?", "%"+search+"%")
+	}
+	err := query.Order("users.id").Find(&users).Error
 	return users, err
 }
 
@@ -213,6 +231,16 @@ func (r *userRepository) FindByEmailOrGoogleID(email string, googleID string) (*
 	var user models.User
 	err := db.Preload("Roles.Permissions").Preload("Permissions").
 		Where("email = ? OR google_id = ?", email, googleID).First(&user).Error
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func (r *userRepository) FindByFacebookID(facebookID string) (*models.User, error) {
+	var user models.User
+	err := r.GetDB().Preload("Roles.Permissions").Preload("Permissions").
+		Where("facebook_id = ?", facebookID).First(&user).Error
 	if err != nil {
 		return nil, err
 	}

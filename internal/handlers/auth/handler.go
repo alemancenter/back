@@ -7,10 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/imanjo/fiber-api/internal/config"
@@ -518,8 +516,8 @@ func (h *Handler) UpdateProfile(c *fiber.Ctx) error {
 		if err != nil {
 			return utils.BadRequest(c, err.Error())
 		}
-		// Delete old photo
-		if user.ProfilePhotoPath != nil {
+		// Delete the old photo, but only if it is an uploaded profile photo.
+		if user.ProfilePhotoPath != nil && services.IsOwnedProfilePhoto(*user.ProfilePhotoPath) {
 			fileSvc.Delete(*user.ProfilePhotoPath)
 		}
 		req.ProfilePhotoPath = &uploaded.Path
@@ -835,6 +833,9 @@ func (h *Handler) GoogleCallback(c *fiber.Ctx) error {
 	if err == services.ErrRegistrationDisabled {
 		return c.Redirect(callbackBase + "?error=registration_disabled")
 	}
+	if err == services.ErrOAuthEmailUnverified {
+		return c.Redirect(callbackBase + "?error=email_required")
+	}
 	if err != nil || user == nil {
 		return c.Redirect(callbackBase + "?error=login_failed")
 	}
@@ -849,36 +850,6 @@ func (h *Handler) GoogleCallback(c *fiber.Ctx) error {
 		return c.Redirect(callbackBase + "?redirect_to=" + url.QueryEscape(redirectTo))
 	}
 	return c.Redirect(callbackBase)
-}
-
-// TokenRequest contains the Google OAuth token
-type TokenRequest struct {
-	Token string `json:"token" validate:"required"`
-}
-
-// GoogleTokenLogin handles mobile Google OAuth token
-// @Summary Google Login via Token
-// @Description Authenticate user using a Google OAuth Token (from mobile apps or frontend)
-// @Tags Auth
-// @Accept json
-// @Produce json
-// @Param request body TokenRequest true "Google OAuth Token"
-// @Success 200 {object} utils.APIResponse{data=map[string]interface{}}
-// @Failure 400 {object} utils.APIResponse
-// @Failure 401 {object} utils.APIResponse
-// @Router /auth/google/token [post]
-func (h *Handler) GoogleTokenLogin(c *fiber.Ctx) error {
-	var req TokenRequest
-	if err := c.BodyParser(&req); err != nil {
-		return utils.BadRequest(c, "بيانات غير صحيحة")
-	}
-
-	userInfo, err := h.verifyGoogleToken(req.Token)
-	if err != nil {
-		return utils.Unauthorized(c, "رمز Google غير صالح")
-	}
-
-	return h.loginOrRegisterGoogleUser(c, userInfo)
 }
 
 // FacebookRedirect redirects to Facebook OAuth
@@ -918,6 +889,9 @@ func (h *Handler) FacebookCallback(c *fiber.Ctx) error {
 	if err == services.ErrRegistrationDisabled {
 		return c.Redirect(callbackBase + "?error=registration_disabled")
 	}
+	if err == services.ErrOAuthEmailUnverified {
+		return c.Redirect(callbackBase + "?error=email_required")
+	}
 	if err != nil || user == nil {
 		return c.Redirect(callbackBase + "?error=login_failed")
 	}
@@ -932,27 +906,6 @@ func (h *Handler) FacebookCallback(c *fiber.Ctx) error {
 		return c.Redirect(callbackBase + "?redirect_to=" + url.QueryEscape(redirectTo))
 	}
 	return c.Redirect(callbackBase)
-}
-
-// FacebookTokenRequest contains the Facebook OAuth access token
-type FacebookTokenRequest struct {
-	Token string `json:"token" validate:"required"`
-}
-
-// FacebookTokenLogin handles mobile Facebook OAuth token
-// POST /api/auth/facebook/token
-func (h *Handler) FacebookTokenLogin(c *fiber.Ctx) error {
-	var req FacebookTokenRequest
-	if err := c.BodyParser(&req); err != nil {
-		return utils.BadRequest(c, "بيانات غير صحيحة")
-	}
-
-	userInfo, err := h.verifyFacebookToken(req.Token)
-	if err != nil {
-		return utils.Unauthorized(c, "رمز Facebook غير صالح")
-	}
-
-	return h.loginOrRegisterFacebookUser(c, userInfo)
 }
 
 // PushTokenRequest represents the push token registration payload
@@ -1040,59 +993,6 @@ func (h *Handler) exchangeGoogleCode(code string) (*oauth2.Token, *services.Goog
 	}
 
 	return token, &userInfo, nil
-}
-
-func (h *Handler) verifyGoogleToken(token string) (*services.GoogleUserInfo, error) {
-	// v2 userinfo returns id/verified_email (matching GoogleUserInfo's json tags);
-	// v3 returns sub/email_verified, which would leave GoogleID empty and risk a
-	// unique-constraint collision between Google accounts.
-	req, err := http.NewRequest("GET", "https://www.googleapis.com/oauth2/v2/userinfo", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("invalid google token")
-	}
-
-	var userInfo services.GoogleUserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
-		return nil, err
-	}
-
-	return &userInfo, nil
-}
-
-func (h *Handler) loginOrRegisterGoogleUser(c *fiber.Ctx, info *services.GoogleUserInfo) error {
-	user, token, err := h.svc.LoginOrRegisterGoogleUser(info, h.registrationAllowed(c))
-	if err == services.ErrRegistrationDisabled {
-		return utils.ForbiddenCode(c, "REGISTRATION_DISABLED", err.Error())
-	}
-	if err != nil {
-		return utils.InternalError(c, "فشل معالجة حساب Google")
-	}
-
-	refreshToken, err := h.svc.GenerateRefreshTokenForUser(user.ID, user.Email, token)
-	if err != nil {
-		return utils.InternalError(c, "تعذر بدء جلسة Google")
-	}
-	h.setAuthCookies(c, token, refreshToken)
-
-	return c.JSON(fiber.Map{
-		"success":       true,
-		"message":       "تم تسجيل الدخول بنجاح",
-		"token":         token,
-		"refresh_token": refreshToken,
-		"data":          buildUserResponse(user, h.cfg.Storage.URL),
-	})
 }
 
 func buildUserResponse(user *models.User, storageURL string) *services.UserResponse {
@@ -1194,62 +1094,18 @@ func (h *Handler) exchangeFacebookCode(code string) (*services.FacebookUserInfo,
 	return h.fetchFacebookUserInfo(token.AccessToken)
 }
 
-func (h *Handler) verifyFacebookToken(accessToken string) (*services.FacebookUserInfo, error) {
-	return h.fetchFacebookUserInfo(accessToken)
-}
-
 func (h *Handler) fetchFacebookUserInfo(accessToken string) (*services.FacebookUserInfo, error) {
-	// Explicitly versioned (was calling the unversioned /me endpoint) — an unversioned Graph
-	// API call gets silently pinned to whichever version was active when this app first made
-	// its first-ever call, not "whatever is current now", which is its own source of drift
-	// independent of the facebookEndpoint URLs in auth_service.go.
-	url := "https://graph.facebook.com/v26.0/me?fields=id,name,email,picture.type(large)&access_token=" + accessToken
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("invalid facebook token")
-	}
-
+	// The Graph version is explicit (see facebookGraphURL): an unversioned call is
+	// pinned to whichever version was active when the app made its first call.
+	query := url.Values{"fields": {"id,name,email,picture.type(large)"}, "access_token": {accessToken}}
 	var userInfo services.FacebookUserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
+	if err := providerGet(facebookGraphURL+"/me?"+query.Encode(), "", &userInfo); err != nil {
 		return nil, err
 	}
-
 	if userInfo.ID == "" {
 		return nil, errors.New("facebook user info missing id")
 	}
-
 	return &userInfo, nil
-}
-
-func (h *Handler) loginOrRegisterFacebookUser(c *fiber.Ctx, info *services.FacebookUserInfo) error {
-	user, token, err := h.svc.LoginOrRegisterFacebookUser(info, h.registrationAllowed(c))
-	if err == services.ErrRegistrationDisabled {
-		return utils.ForbiddenCode(c, "REGISTRATION_DISABLED", err.Error())
-	}
-	if err != nil {
-		return utils.InternalError(c, "فشل معالجة حساب Facebook")
-	}
-
-	refreshToken, err := h.svc.GenerateRefreshTokenForUser(user.ID, user.Email, token)
-	if err != nil {
-		return utils.InternalError(c, "تعذر بدء جلسة Facebook")
-	}
-	h.setAuthCookies(c, token, refreshToken)
-
-	return c.JSON(fiber.Map{
-		"success":       true,
-		"message":       "تم تسجيل الدخول بنجاح",
-		"token":         token,
-		"refresh_token": refreshToken,
-		"data":          buildUserResponse(user, h.cfg.Storage.URL),
-	})
 }
 
 func parseSocialLinks(raw *string) map[string]string {

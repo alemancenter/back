@@ -447,6 +447,7 @@ type TeacherSubscriptionService interface {
 	CreateOrder(user *models.User, req CreateTeacherOrderRequest) (*models.SubscriptionOrder, error)
 	ListOrders(status, search string, limit, offset int) ([]models.SubscriptionOrder, int64, error)
 	AdminListAIGenerations(userID uint, limit, offset int) ([]models.TeacherAIGeneration, int64, error)
+	AdminSetPremiumVaultFileActive(countryID database.CountryID, fileID uint, active bool, adminID uint) (*TeacherPremiumVaultFileResponse, error)
 	AdminUpdatePremiumVaultFile(countryID database.CountryID, fileID uint, req TeacherPremiumVaultCreateRequest, isActive *bool, adminID uint) (*TeacherPremiumVaultFileResponse, error)
 	AdminCreatePremiumVaultFile(countryID database.CountryID, req TeacherPremiumVaultCreateRequest, privatePath, storedFilename, originalFilename, mimeType string, fileSize int64, adminID uint) (*TeacherPremiumVaultFileResponse, error)
 	AdminListPremiumVaultFiles(countryID database.CountryID, search, active, category, subject string, limit, offset int) ([]TeacherPremiumVaultFileResponse, int64, error)
@@ -1013,6 +1014,20 @@ func (s *teacherSubscriptionService) AdminCreatePremiumVaultFile(countryID datab
 		return nil, err
 	}
 	s.notifyTeachersAboutPremiumFile(file)
+	items := mapTeacherPremiumVaultFiles([]models.TeacherPremiumFile{*file})
+	return &items[0], nil
+}
+
+// AdminSetPremiumVaultFileActive enables or disables a file and leaves its
+// title, subject, grade and other details untouched.
+func (s *teacherSubscriptionService) AdminSetPremiumVaultFileActive(countryID database.CountryID, fileID uint, active bool, adminID uint) (*TeacherPremiumVaultFileResponse, error) {
+	file, err := s.repo.AdminUpdateTeacherPremiumFile(countryID, fileID, map[string]interface{}{
+		"is_active":  active,
+		"updated_by": adminID,
+	})
+	if err != nil {
+		return nil, err
+	}
 	items := mapTeacherPremiumVaultFiles([]models.TeacherPremiumFile{*file})
 	return &items[0], nil
 }

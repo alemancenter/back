@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/mail"
@@ -37,8 +38,11 @@ type smtpRequest struct {
 
 // mailConfigFromRequest converts the dashboard request body into a MailConfig,
 // falling back to the global config for any field that is not provided.
-func mailConfigFromRequest(req smtpRequest) config.MailConfig {
-	base := config.Get().Mail
+//
+// The stored password is only used with the stored server and username. Otherwise
+// anyone with "manage settings" could send it to a server of their choice.
+func mailConfigFromRequest(stored config.MailConfig, req smtpRequest) (config.MailConfig, error) {
+	base := stored
 	if req.Host != "" {
 		base.Host = req.Host
 	}
@@ -62,7 +66,94 @@ func mailConfigFromRequest(req smtpRequest) config.MailConfig {
 	if req.FromName != "" {
 		base.FromName = req.FromName
 	}
-	return base
+	typedPassword := req.Password != "" && req.Password != settingsSecretMask
+	if !typedPassword && stored.Password != "" && mailServerChanged(stored, base) {
+		return config.MailConfig{}, errMailPasswordRequired
+	}
+	return base, nil
+}
+
+var errMailPasswordRequired = errors.New("عند تغيير خادم البريد أو المنفذ أو اسم المستخدم يجب إدخال كلمة المرور من جديد")
+
+type mailServer struct {
+	host, username string
+	port           int
+}
+
+func (a mailServer) sameAs(b mailServer) bool {
+	return strings.EqualFold(strings.TrimSpace(a.host), strings.TrimSpace(b.host)) &&
+		a.port == b.port &&
+		strings.TrimSpace(a.username) == strings.TrimSpace(b.username)
+}
+
+func mailServerChanged(stored, next config.MailConfig) bool {
+	return !mailServer{stored.Host, stored.Username, stored.Port}.sameAs(mailServer{next.Host, next.Username, next.Port})
+}
+
+// updated returns the server as it would be after saving the prefixed settings.
+func (a mailServer) updated(prefix string, updates map[string]string) mailServer {
+	if v, ok := updates[prefix+"_host"]; ok {
+		a.host = v
+	}
+	if v, ok := updates[prefix+"_username"]; ok {
+		a.username = v
+	}
+	if v, ok := updates[prefix+"_port"]; ok {
+		if port, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			a.port = port
+		}
+	}
+	return a
+}
+
+// requireMailPasswordOnServerChange applies the same rule when settings are
+// saved, because the next connection would carry the stored password.
+func requireMailPasswordOnServerChange(stored config.MailConfig, updates map[string]string) error {
+	smtp := mailServer{stored.Host, stored.Username, stored.Port}
+	if stored.Password != "" && updates["mail_password"] == "" && !smtp.sameAs(smtp.updated("mail", updates)) {
+		return errMailPasswordRequired
+	}
+	imap := mailServer{stored.Bounce.Host, stored.Bounce.Username, stored.Bounce.Port}
+	if stored.Bounce.Password != "" && updates["bounce_imap_password"] == "" && !imap.sameAs(imap.updated("bounce_imap", updates)) {
+		return errMailPasswordRequired
+	}
+	return nil
+}
+
+// overlayMailSettings returns the mail settings as the dashboard shows them:
+// saved database values first, then the active configuration.
+func overlayMailSettings(active config.MailConfig, saved map[string]string) config.MailConfig {
+	present := func(prefix string) map[string]string {
+		values := map[string]string{}
+		for _, field := range []string{"_host", "_username", "_port"} {
+			if v := saved[prefix+field]; v != "" {
+				values[prefix+field] = v
+			}
+		}
+		return values
+	}
+	overlay := func(server mailServer, password, prefix string) (mailServer, string) {
+		shown := server.updated(prefix, present(prefix))
+		if v := saved[prefix+"_password"]; v != "" && (password == "" || !server.sameAs(shown)) {
+			password = v
+		}
+		return shown, password
+	}
+
+	smtp, smtpPassword := overlay(mailServer{active.Host, active.Username, active.Port}, active.Password, "mail")
+	active.Host, active.Username, active.Port, active.Password = smtp.host, smtp.username, smtp.port, smtpPassword
+	bounce := &active.Bounce
+	imap, imapPassword := overlay(mailServer{bounce.Host, bounce.Username, bounce.Port}, bounce.Password, "bounce_imap")
+	bounce.Host, bounce.Username, bounce.Port, bounce.Password = imap.host, imap.username, imap.port, imapPassword
+	return active
+}
+
+func (h *Handler) shownMailConfig(c *fiber.Ctx) (config.MailConfig, error) {
+	saved, err := h.svc.GetAll(c.Context(), countryIDFromContext(c))
+	if err != nil {
+		return config.MailConfig{}, err
+	}
+	return overlayMailSettings(config.Get().Mail, saved), nil
 }
 
 // secretSettingKeys are settings whose real value must never round-trip back to the browser in
@@ -538,6 +629,14 @@ func (h *Handler) Update(c *fiber.Ctx) error {
 
 	stripUnchangedSecrets(updates)
 
+	stored, err := h.shownMailConfig(c)
+	if err != nil {
+		return utils.InternalError(c, "تعذّر قراءة الإعدادات الحالية")
+	}
+	if err := requireMailPasswordOnServerChange(stored, updates); err != nil {
+		return utils.BadRequest(c, err.Error())
+	}
+
 	if err := validateNoControlChars(updates); err != nil {
 		return utils.BadRequest(c, err.Error())
 	}
@@ -588,7 +687,15 @@ func (h *Handler) Update(c *fiber.Ctx) error {
 func (h *Handler) TestSMTP(c *fiber.Ctx) error {
 	var req smtpRequest
 	_ = c.BodyParser(&req)
-	mailSvc := services.NewMailServiceWithConfig(mailConfigFromRequest(req))
+	stored, err := h.shownMailConfig(c)
+	if err != nil {
+		return utils.InternalError(c)
+	}
+	mailCfg, err := mailConfigFromRequest(stored, req)
+	if err != nil {
+		return utils.BadRequest(c, err.Error())
+	}
+	mailSvc := services.NewMailServiceWithConfig(mailCfg)
 	if err := mailSvc.TestSMTP(); err != nil {
 		return utils.BadRequest(c, "فشل الاتصال بخادم البريد: "+err.Error())
 	}
@@ -618,7 +725,15 @@ func (h *Handler) SendTestEmail(c *fiber.Ctx) error {
 	if req.Email != "" {
 		toEmail = req.Email
 	}
-	mailSvc := services.NewMailServiceWithConfig(mailConfigFromRequest(req))
+	stored, err := h.shownMailConfig(c)
+	if err != nil {
+		return utils.InternalError(c)
+	}
+	mailCfg, err := mailConfigFromRequest(stored, req)
+	if err != nil {
+		return utils.BadRequest(c, err.Error())
+	}
+	mailSvc := services.NewMailServiceWithConfig(mailCfg)
 	if err := mailSvc.Send(toEmail, "رسالة اختبار - Imanjo",
 		"<p>هذه رسالة اختبار لإعدادات البريد الإلكتروني.</p>", true); err != nil {
 		return utils.BadRequest(c, "فشل إرسال البريد: "+err.Error())

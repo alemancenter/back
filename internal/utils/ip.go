@@ -9,9 +9,9 @@ import (
 
 // GetClientIP resolves one canonical, syntactically valid client IP.
 //
-// Production Nginx overwrites X-Real-IP with $remote_addr after its trusted
-// Cloudflare real-ip processing, so that value is preferred over user-supplied
-// X-Forwarded-For data.
+// Production Nginx overwrites X-Real-IP with $remote_addr, so that value is
+// preferred over user-supplied X-Forwarded-For data. The site is no longer
+// behind Cloudflare, so its headers are just visitor input and are ignored.
 //
 // Internal Astro -> Go calls do not pass through the API Nginx vhost, so they
 // fall back to X-Forwarded-For, which Astro sets from its request context.
@@ -23,11 +23,6 @@ func GetClientIP(c *fiber.Ctx) string {
 		return ip
 	}
 
-	// Cloudflare direct requests.
-	if ip := normalizeIP(c.Get("CF-Connecting-IP")); ip != "" {
-		return ip
-	}
-
 	// Astro internal proxy / conventional proxy chain.
 	if ip := firstValidForwardedIP(c.Get("X-Forwarded-For")); ip != "" {
 		return ip
@@ -36,6 +31,10 @@ func GetClientIP(c *fiber.Ctx) string {
 	// Direct/local fallback.
 	return normalizeIP(c.IP())
 }
+
+// FirstForwardedIP returns the first valid address in an X-Forwarded-For chain.
+// Use it only when the sender of the header is trusted.
+func FirstForwardedIP(raw string) string { return firstValidForwardedIP(raw) }
 
 // firstValidForwardedIP walks an X-Forwarded-For chain left-to-right but only
 // accepts entries that are syntactically valid IP addresses.

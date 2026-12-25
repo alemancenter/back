@@ -30,6 +30,13 @@ func getUser(c *fiber.Ctx) *models.User {
 	return user
 }
 
+func visibleTo(user *models.User, msgs []models.Message) []models.Message {
+	if !user.IsAdmin() && !user.HasPermission("manage users") {
+		services.HideMessageEmails(msgs)
+	}
+	return msgs
+}
+
 // Inbox returns received messages for the current user.
 // @Summary Get Inbox Messages
 // @Description Returns a paginated list of received messages for the authenticated user
@@ -55,7 +62,7 @@ func (h *Handler) Inbox(c *fiber.Ctx) error {
 		return utils.InternalError(c)
 	}
 
-	return utils.Paginated(c, "success", msgs, pag.BuildMeta(total))
+	return utils.Paginated(c, "success", visibleTo(user, msgs), pag.BuildMeta(total))
 }
 
 // Sent returns messages sent by the current user.
@@ -83,7 +90,7 @@ func (h *Handler) Sent(c *fiber.Ctx) error {
 		return utils.InternalError(c)
 	}
 
-	return utils.Paginated(c, "success", msgs, pag.BuildMeta(total))
+	return utils.Paginated(c, "success", visibleTo(user, msgs), pag.BuildMeta(total))
 }
 
 // Drafts returns draft messages for the current user.
@@ -111,7 +118,7 @@ func (h *Handler) Drafts(c *fiber.Ctx) error {
 		return utils.InternalError(c)
 	}
 
-	return utils.Paginated(c, "success", msgs, pag.BuildMeta(total))
+	return utils.Paginated(c, "success", visibleTo(user, msgs), pag.BuildMeta(total))
 }
 
 // Stats returns message counters for the current user.
@@ -273,7 +280,7 @@ func (h *Handler) Get(c *fiber.Ctx) error {
 		return utils.NotFound(c)
 	}
 
-	return utils.Success(c, "success", msg)
+	return utils.Success(c, "success", visibleTo(user, []models.Message{*msg})[0])
 }
 
 // MarkAsRead marks a message as read.

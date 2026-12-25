@@ -1,6 +1,12 @@
 package utils
 
-import "testing"
+import (
+	"io"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gofiber/fiber/v2"
+)
 
 func TestNormalizeIP(t *testing.T) {
 	tests := []struct {
@@ -108,5 +114,20 @@ func TestFirstValidForwardedIP(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestCloudflareHeaderIsNotTrusted(t *testing.T) {
+	app := fiber.New()
+	app.Get("/", func(c *fiber.Ctx) error { return c.SendString(GetClientIP(c)) })
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("CF-Connecting-IP", "1.2.3.4")
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := io.ReadAll(resp.Body); string(body) != "203.0.113.9" {
+		t.Fatalf("got %q", body)
 	}
 }

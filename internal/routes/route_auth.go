@@ -30,9 +30,12 @@ func registerAuthRoutes(api, dash fiber.Router, h *Handlers) {
 	authGroup.Post("/password/reset", h.Auth.ResetPassword)
 	authGroup.Get("/email/verify/:id/:hash", h.Auth.VerifyEmail)
 
+	// Logout must work with an expired access token too, otherwise the refresh
+	// token stays valid. It only revokes the tokens the caller presents.
+	authGroup.Post("/logout", h.Auth.Logout)
+
 	// Authenticated auth routes
 	authSecure := authGroup.Group("", middleware.Auth(), middleware.UpdateLastActivity())
-	authSecure.Post("/logout", h.Auth.Logout)
 	authSecure.Get("/user", h.Auth.Me)
 	authSecure.Put("/profile", middleware.RequireVerifiedEmail(), h.Auth.UpdateProfile)
 	authSecure.Post("/email/resend", h.Auth.ResendVerification)

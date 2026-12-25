@@ -97,6 +97,8 @@ func parseOptionalUint(value string) *uint {
 	return &v
 }
 
+// requireActiveTeacherAccess returns a nil user after writing the 401/403 reply.
+// Callers must test the user: the error is nil once the reply is written.
 func (h *Handler) requireActiveTeacherAccess(c *fiber.Ctx) (*models.User, error) {
 	user := currentUser(c)
 	if user == nil {
@@ -148,7 +150,7 @@ func (h *Handler) Me(c *fiber.Ctx) error {
 
 func (h *Handler) Workspace(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	data, err := h.svc.Workspace(user.ID)
@@ -160,7 +162,7 @@ func (h *Handler) Workspace(c *fiber.Ctx) error {
 
 func (h *Handler) PremiumFiles(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	pag := utils.GetPagination(c)
@@ -177,7 +179,7 @@ func (h *Handler) PremiumFiles(c *fiber.Ctx) error {
 
 func (h *Handler) SaveLibraryItem(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	var req services.TeacherSaveLibraryRequest
@@ -193,7 +195,7 @@ func (h *Handler) SaveLibraryItem(c *fiber.Ctx) error {
 
 func (h *Handler) Library(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	pag := utils.GetPagination(c)
@@ -206,7 +208,7 @@ func (h *Handler) Library(c *fiber.Ctx) error {
 
 func (h *Handler) Downloads(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	pag := utils.GetPagination(c)
@@ -219,7 +221,7 @@ func (h *Handler) Downloads(c *fiber.Ctx) error {
 
 func (h *Handler) AIGenerations(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	pag := utils.GetPagination(c)
@@ -232,7 +234,7 @@ func (h *Handler) AIGenerations(c *fiber.Ctx) error {
 
 func (h *Handler) DownloadPremiumVaultFile(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 
@@ -296,7 +298,7 @@ func (h *Handler) DownloadPremiumVaultFile(c *fiber.Ctx) error {
 
 func (h *Handler) GenerateAI(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	var req services.TeacherAIGenerateRequest
@@ -315,7 +317,7 @@ func (h *Handler) GenerateAI(c *fiber.Ctx) error {
 
 func (h *Handler) ExportAI(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	id, err := strconv.ParseUint(c.Params("id"), 10, 64)
@@ -332,7 +334,7 @@ func (h *Handler) ExportAI(c *fiber.Ctx) error {
 
 func (h *Handler) TeacherNotifications(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	pag := utils.GetPagination(c)
@@ -452,7 +454,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 func (h *Handler) MyDevices(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	devices, err := h.svc.ListDevices(user.ID)
@@ -464,7 +466,7 @@ func (h *Handler) MyDevices(c *fiber.Ctx) error {
 
 func (h *Handler) DeactivateMyDevice(c *fiber.Ctx) error {
 	user, accessErr := h.requireActiveTeacherAccess(c)
-	if accessErr != nil {
+	if user == nil {
 		return accessErr
 	}
 	id, err := strconv.ParseUint(c.Params("id"), 10, 64)
@@ -759,15 +761,31 @@ func (h *Handler) AdminUpdatePremiumVaultFile(c *fiber.Ctx) error {
 	}
 
 	countryID := countryIDFromRequest(c)
-	var req services.TeacherPremiumVaultCreateRequest
-	if err := c.BodyParser(&req); err != nil {
-		return utils.BadRequest(c, "بيانات الملف غير صحيحة")
-	}
 
 	var active *bool
 	if c.Query("active") != "" {
 		v := c.Query("active") == "true" || c.Query("active") == "1"
 		active = &v
+	}
+
+	var req services.TeacherPremiumVaultCreateRequest
+	if len(c.Body()) > 0 {
+		if err := c.BodyParser(&req); err != nil {
+			return utils.BadRequest(c, "بيانات الملف غير صحيحة")
+		}
+	}
+
+	if strings.TrimSpace(req.Title) == "" {
+		if active == nil {
+			return utils.BadRequest(c, "عنوان الملف مطلوب")
+		}
+		// The enable button sends no file details. A full update here would
+		// erase the title, subject and grade.
+		item, err := h.svc.AdminSetPremiumVaultFileActive(countryID, uint(id), *active, admin.ID)
+		if err != nil {
+			return utils.InternalError(c)
+		}
+		return utils.Success(c, "تم تحديث ملف Premium", item)
 	}
 
 	item, err := h.svc.AdminUpdatePremiumVaultFile(countryID, uint(id), req, active, admin.ID)
@@ -789,8 +807,7 @@ func (h *Handler) AdminDisablePremiumVaultFile(c *fiber.Ctx) error {
 	}
 
 	countryID := countryIDFromRequest(c)
-	active := false
-	item, err := h.svc.AdminUpdatePremiumVaultFile(countryID, uint(id), services.TeacherPremiumVaultCreateRequest{}, &active, admin.ID)
+	item, err := h.svc.AdminSetPremiumVaultFileActive(countryID, uint(id), false, admin.ID)
 	if err != nil {
 		return utils.InternalError(c)
 	}

@@ -14,6 +14,10 @@ var ErrNotFound = errors.New("record not found")
 // ErrForbidden is returned when the caller lacks ownership of the target resource.
 var ErrForbidden = errors.New("forbidden")
 
+// ErrOAuthEmailUnverified is returned when Google or Facebook does not supply a
+// confirmed email, which would otherwise be trusted to match an existing account.
+var ErrOAuthEmailUnverified = errors.New("oauth email missing or unverified")
+
 // ErrProtectedRole prevents destructive changes to the platform's root access roles.
 var ErrProtectedRole = errors.New("protected role")
 

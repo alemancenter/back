@@ -40,6 +40,24 @@ func populateRecipient(msg *models.Message, myID uint) {
 	}
 }
 
+// HideMessageEmails removes the parties' email addresses from messages shown to
+// members who do not manage users.
+func HideMessageEmails(msgs []models.Message) {
+	hide := func(users ...*models.User) {
+		for _, user := range users {
+			if user != nil {
+				user.Email = ""
+			}
+		}
+	}
+	for i := range msgs {
+		hide(msgs[i].Sender, msgs[i].Recipient)
+		if conversation := msgs[i].Conversation; conversation != nil {
+			hide(conversation.User1, conversation.User2)
+		}
+	}
+}
+
 func (s *messageService) ListInbox(userID uint, search string, importantOnly bool, offset, limit int) ([]models.Message, int64, error) {
 	msgs, total, err := s.repo.ListInbox(userID, search, importantOnly, offset, limit)
 	if err == nil {

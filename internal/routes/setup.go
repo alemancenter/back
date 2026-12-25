@@ -17,6 +17,7 @@ func Setup(app *fiber.App) *Handlers {
 	deps := NewDependencies()
 
 	// Global middleware
+	app.Use(middleware.CanonicalClientIP()) // must run before anything reads the client IP
 	app.Use(middleware.RequestID())
 	app.Use(middleware.SecurityHeaders())
 	app.Use(middleware.CORS())

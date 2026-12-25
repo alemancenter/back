@@ -57,7 +57,7 @@ func frontendGuard(cfg *config.Config) fiber.Handler {
 		// 0. Frontend API key — highest priority, always checked first.
 		// Next.js must send: headers: { "X-Frontend-Key": NEXT_PUBLIC_FRONTEND_API_KEY }
 		// This bypasses Origin/Referer checks for SSR and curl requests.
-		if cfg.Frontend.APIKey != "" && frontendKey == cfg.Frontend.APIKey {
+		if validFrontendKey(cfg, frontendKey) {
 			c.Locals("client_type", "frontend_marker")
 			return continueWithCountry(c, cfg)
 		}
@@ -213,63 +213,84 @@ func continueWithCountry(c *fiber.Ctx, cfg *config.Config) error {
 
 	// Apply frontend rate limiting
 	if cfg.Frontend.RateLimit {
-		if err := applyRateLimit(c, cfg, countryID); err != nil {
-			return err
+		// Do not signal the limit through an error value: utils.TooManyRequests
+		// returns nil once the 429 body is written, which let requests continue.
+		if frontendRateLimited(c, cfg, countryID) {
+			return utils.TooManyRequests(c)
 		}
 	}
 
 	return c.Next()
 }
 
-// applyRateLimit applies Redis-backed rate limiting
-func applyRateLimit(c *fiber.Ctx, cfg *config.Config, countryID database.CountryID) error {
-	clientIP := utils.GetClientIP(c)
-	maxReqs := cfg.Frontend.RateLimitMax
-	window := cfg.Frontend.RateLimitWindow
+// countFrontendRequest increments a visitor's counter. It is a variable so tests
+// can run without Redis.
+var countFrontendRequest = func(key string, window time.Duration) (int64, error) {
+	rdb := database.GetRedis()
+	ctx := context.Background()
+	fullKey := rdb.Key("ratelimit", key)
+	count, err := rdb.IncrBy(ctx, fullKey, 1)
+	if err != nil {
+		return 0, err
+	}
+	if count == 1 {
+		_ = rdb.Expire(ctx, fullKey, window)
+	}
+	return count, nil
+}
 
-	// SSR gets higher limit
+// frontendRateLimited reports whether this visitor exceeded the general limit
+// for the requested path. Login, registration and AI endpoints have their own
+// stricter limits (AuthRateLimit, PrefixRateLimit), which fail closed.
+func frontendRateLimited(c *fiber.Ctx, cfg *config.Config, countryID database.CountryID) bool {
+	clientIP := utils.GetClientIP(c)
+
+	// The server's own address stands for every visitor at once (Astro called
+	// without a visitor IP). One shared bucket would block the whole site.
+	if isTrustedServerIP(cfg, clientIP) {
+		return false
+	}
+
+	maxReqs := cfg.Frontend.RateLimitMax
+	if c.Locals("client_type") == "frontend_marker" && cfg.Frontend.ProxyRateLimitMax > 0 {
+		maxReqs = cfg.Frontend.ProxyRateLimitMax
+	}
 	if limit, ok := c.Locals("rate_limit_max").(int); ok {
 		maxReqs = limit
 	}
 
-	// Login endpoints get stricter limits
 	path := c.Path()
 	if strings.Contains(path, "/auth/login") || strings.Contains(path, "/auth/register") {
 		maxReqs = cfg.Frontend.LoginRateLimit
-		window = 60
+	}
+	if maxReqs <= 0 {
+		return false
 	}
 
-	rdb := database.GetRedis()
-	ctx := context.Background()
+	window := time.Duration(cfg.Frontend.RateLimitWindow) * time.Second
+	if window <= 0 {
+		window = time.Minute
+	}
 
-	// Incorporate countryCode into the rate limit key to isolate limits per country if needed
-	countryCode := database.CountryCode(countryID)
-	key := rdb.Key("ratelimit", countryCode, clientIP, path)
-
-	count, err := rdb.IncrBy(ctx, key, 1)
+	count, err := countFrontendRequest(database.CountryCode(countryID)+":"+clientIP+":"+path, window)
 	if err != nil {
-		// Fail closed: Redis unavailable means rate limiting cannot be verified.
-		// Log and reject to prevent brute-force bypass during Redis outage.
-		logger.Error("rate limit Redis error — failing closed",
+		// Fail open: this limit covers every public page, so failing closed
+		// would turn a Redis outage into a full site outage.
+		logger.Error("rate limit Redis error - general limit skipped",
 			zap.String("ip", clientIP),
 			zap.String("path", path),
 			zap.Error(err),
 		)
-		return utils.TooManyRequests(c)
-	}
-
-	if count == 1 {
-		_ = rdb.Expire(ctx, key, time.Duration(window)*time.Second)
+		return false
 	}
 
 	c.Set("X-RateLimit-Limit", fmt.Sprintf("%d", maxReqs))
 	c.Set("X-RateLimit-Remaining", fmt.Sprintf("%d", max(0, maxReqs-int(count))))
-
 	if int(count) > maxReqs {
-		return utils.TooManyRequests(c)
+		c.Set("Retry-After", fmt.Sprintf("%d", int(window.Seconds())))
+		return true
 	}
-
-	return nil
+	return false
 }
 
 // isAllowedOrigin checks if origin is in the allowed list

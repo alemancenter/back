@@ -333,8 +333,10 @@ func main() {
 	// Register all routes
 	routes.Setup(app)
 
-	// Setup Swagger UI route
-	app.Get("/swagger/*", swagger.HandlerDefault)
+	// API documentation is for development only; it maps every admin route.
+	if !cfg.App.IsProduction() {
+		app.Get("/swagger/*", swagger.HandlerDefault)
+	}
 
 	// 404 handler
 	app.Use(func(c *fiber.Ctx) error {

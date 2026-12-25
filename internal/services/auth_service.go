@@ -172,14 +172,16 @@ type FacebookUserInfo struct {
 }
 
 type UpdateProfileInput struct {
-	Name             string  `json:"name" form:"name"`
-	Phone            *string `json:"phone" form:"phone"`
-	JobTitle         *string `json:"job_title" form:"job_title"`
-	Gender           *string `json:"gender" form:"gender"`
-	Country          *string `json:"country" form:"country"`
-	Bio              *string `json:"bio" form:"bio"`
-	SocialLinks      *string `json:"social_links" form:"social_links"`
-	ProfilePhotoPath *string `json:"profile_photo_path" form:"profile_photo_path"`
+	Name        string  `json:"name" form:"name"`
+	Phone       *string `json:"phone" form:"phone"`
+	JobTitle    *string `json:"job_title" form:"job_title"`
+	Gender      *string `json:"gender" form:"gender"`
+	Country     *string `json:"country" form:"country"`
+	Bio         *string `json:"bio" form:"bio"`
+	SocialLinks *string `json:"social_links" form:"social_links"`
+	// Set by the upload handler only. The old photo is deleted from disk, so a
+	// client-supplied path would let members delete other files.
+	ProfilePhotoPath *string `json:"-" form:"-"`
 }
 
 // AuthService handles business logic for authentication
@@ -1039,8 +1041,38 @@ func facebookAvatarURL(facebookID string) string {
 	return "https://graph.facebook.com/" + facebookID + "/picture?type=large"
 }
 
+// findOAuthUser looks up the linked account first, so a changed email address
+// never moves someone into another person's account.
+func (s *authService) findOAuthUser(byProviderID func(string) (*models.User, error), providerID, email string) (*models.User, error) {
+	user, err := byProviderID(providerID)
+	if err == nil || !errors.Is(err, gorm.ErrRecordNotFound) || email == "" {
+		return user, err
+	}
+	return s.repo.FindByEmail(email)
+}
+
+// secureUnverifiedAccountOnOAuthLink handles an account whose email was never
+// confirmed. Someone else may have registered it with this address, so once the
+// real owner signs in through a provider the old password and sessions end.
+func secureUnverifiedAccountOnOAuthLink(user *models.User, replacementPassword string) bool {
+	if user.EmailVerifiedAt != nil {
+		return false
+	}
+	if err := user.HashPassword(replacementPassword); err != nil {
+		return false
+	}
+	now := time.Now()
+	user.EmailVerifiedAt = &now
+	user.AuthVersion++
+	return true
+}
+
 func (s *authService) LoginOrRegisterGoogleUser(info *GoogleUserInfo, allowRegister bool) (*models.User, string, error) {
-	user, err := s.repo.FindByEmailOrGoogleID(info.Email, info.ID)
+	email := normalizeEmail(info.Email)
+	if info.ID == "" || email == "" || !info.VerifiedEmail {
+		return nil, "", ErrOAuthEmailUnverified
+	}
+	user, err := s.findOAuthUser(s.repo.FindByGoogleID, info.ID, email)
 
 	if err == gorm.ErrRecordNotFound {
 		if !allowRegister {
@@ -1050,7 +1082,7 @@ func (s *authService) LoginOrRegisterGoogleUser(info *GoogleUserInfo, allowRegis
 		now := time.Now()
 		user = &models.User{
 			Name:            safeOAuthDisplayName(info.Name, info.Email),
-			Email:           info.Email,
+			Email:           email,
 			GoogleID:        &info.ID,
 			EmailVerifiedAt: &now,
 			Status:          "active",
@@ -1066,7 +1098,9 @@ func (s *authService) LoginOrRegisterGoogleUser(info *GoogleUserInfo, allowRegis
 	} else if err != nil {
 		return nil, "", MapError(err)
 	} else {
-		needsUpdate := false
+		// The provider vouches only for the address it sent.
+		secured := normalizeEmail(user.Email) == email && secureUnverifiedAccountOnOAuthLink(user, s.jwtSvc.GenerateRandomString(32))
+		needsUpdate := secured
 		if user.GoogleID == nil || *user.GoogleID != info.ID {
 			user.GoogleID = &info.ID
 			needsUpdate = true
@@ -1079,7 +1113,10 @@ func (s *authService) LoginOrRegisterGoogleUser(info *GoogleUserInfo, allowRegis
 			needsUpdate = true
 		}
 		if needsUpdate {
-			_ = s.repo.Update(user)
+			if err := s.repo.Update(user); err != nil && secured {
+				return nil, "", MapError(err)
+			}
+			invalidateCachedUser(user.ID)
 		}
 	}
 
@@ -1103,16 +1140,25 @@ func (s *authService) GetFacebookOAuthConfig() *oauth2.Config {
 }
 
 func (s *authService) LoginOrRegisterFacebookUser(info *FacebookUserInfo, allowRegister bool) (*models.User, string, error) {
-	user, err := s.repo.FindByEmailOrFacebookID(info.Email, info.ID)
+	email := normalizeEmail(info.Email)
+	if info.ID == "" {
+		return nil, "", ErrOAuthEmailUnverified
+	}
+	user, err := s.findOAuthUser(s.repo.FindByFacebookID, info.ID, email)
 
 	if err == gorm.ErrRecordNotFound {
 		if !allowRegister {
 			return nil, "", ErrRegistrationDisabled
 		}
+		// Accounts created by phone number have no email, and people may also
+		// decline to share it. An account here cannot exist without one.
+		if email == "" {
+			return nil, "", ErrOAuthEmailUnverified
+		}
 		now := time.Now()
 		user = &models.User{
 			Name:            safeOAuthDisplayName(info.Name, info.Email),
-			Email:           info.Email,
+			Email:           email,
 			FacebookID:      &info.ID,
 			EmailVerifiedAt: &now,
 			Status:          "active",
@@ -1128,7 +1174,9 @@ func (s *authService) LoginOrRegisterFacebookUser(info *FacebookUserInfo, allowR
 	} else if err != nil {
 		return nil, "", MapError(err)
 	} else {
-		needsUpdate := false
+		// The provider vouches only for the address it sent.
+		secured := normalizeEmail(user.Email) == email && secureUnverifiedAccountOnOAuthLink(user, s.jwtSvc.GenerateRandomString(32))
+		needsUpdate := secured
 		if user.FacebookID == nil || *user.FacebookID != info.ID {
 			user.FacebookID = &info.ID
 			needsUpdate = true
@@ -1139,7 +1187,10 @@ func (s *authService) LoginOrRegisterFacebookUser(info *FacebookUserInfo, allowR
 			needsUpdate = true
 		}
 		if needsUpdate {
-			_ = s.repo.Update(user)
+			if err := s.repo.Update(user); err != nil && secured {
+				return nil, "", MapError(err)
+			}
+			invalidateCachedUser(user.ID)
 		}
 	}
 

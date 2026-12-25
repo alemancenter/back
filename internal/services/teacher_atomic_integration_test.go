@@ -27,7 +27,7 @@ func atomicTestDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	name := fmt.Sprintf("imanjo_test_%d", time.Now().UnixNano())
-	if err = root.Exec("CREATE DATABASE " + name).Error; err != nil {
+	if err = root.Exec("CREATE DATABASE " + name + " CHARACTER SET utf8mb4").Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Exec("DROP DATABASE " + name); sqlDB, _ := root.DB(); sqlDB.Close() })
@@ -46,7 +46,7 @@ func atomicTestDB(t *testing.T) *gorm.DB {
 }
 func TestAtomicOrderApproval(t *testing.T) {
 	db := atomicTestDB(t)
-	plan := models.SubscriptionPlan{Code: "test", Name: "Test", DurationDays: 30}
+	plan := models.SubscriptionPlan{Code: "test", Name: "Test", DurationDays: 30, FeaturesJSON: "[]", PermissionsJSON: "[]", LimitsJSON: "{}"}
 	if err := db.Create(&plan).Error; err != nil {
 		t.Fatal(err)
 	}

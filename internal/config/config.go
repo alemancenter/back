@@ -118,7 +118,10 @@ type FrontendConfig struct {
 	LoginRateLimit  int
 	APIRateLimit    int
 	SSRRateLimitMax int
-	SSRTrustedIPs   []string
+	// ProxyRateLimitMax applies to calls made by our own frontend. It is higher
+	// than RateLimitMax because a school shares one public IP.
+	ProxyRateLimitMax int
+	SSRTrustedIPs     []string
 }
 
 type DBConnection struct {
@@ -177,9 +180,11 @@ type BounceMboxConfig struct {
 }
 
 type GoogleConfig struct {
-	ClientID     string
-	ClientSecret string
-	RedirectURI  string
+	ClientID string
+	// AllowedClientIDs are the Android and iOS client IDs whose tokens may sign in.
+	AllowedClientIDs []string
+	ClientSecret     string
+	RedirectURI      string
 }
 
 // SearchConsoleConfig authenticates via a Google service account (not per-user
@@ -276,6 +281,7 @@ func Load() *Config {
 		v.SetDefault("FRONTEND_RATE_LIMIT", true)
 		v.SetDefault("FRONTEND_RATE_LIMIT_MAX", 100)
 		v.SetDefault("FRONTEND_RATE_LIMIT_WINDOW", 60)
+		v.SetDefault("FRONTEND_PROXY_RATE_LIMIT_MAX", 1200)
 		v.SetDefault("LOGIN_RATE_LIMIT", 5)
 		v.SetDefault("API_RATE_LIMIT", 60)
 		v.SetDefault("SSR_RATE_LIMIT_MAX", 2000)
@@ -352,17 +358,18 @@ func Load() *Config {
 				RefreshHours: v.GetInt("JWT_REFRESH_HOURS"),
 			},
 			Frontend: FrontendConfig{
-				APIKey:          v.GetString("FRONTEND_API_KEY"),
-				URL:             v.GetString("FRONTEND_URL"),
-				AdsenseClient:   v.GetString("ADSENSE_CLIENT"),
-				CORSOrigins:     strings.Split(v.GetString("CORS_ALLOWED_ORIGINS"), ","),
-				RateLimit:       v.GetBool("FRONTEND_RATE_LIMIT"),
-				RateLimitMax:    v.GetInt("FRONTEND_RATE_LIMIT_MAX"),
-				RateLimitWindow: v.GetInt("FRONTEND_RATE_LIMIT_WINDOW"),
-				LoginRateLimit:  v.GetInt("LOGIN_RATE_LIMIT"),
-				APIRateLimit:    v.GetInt("API_RATE_LIMIT"),
-				SSRRateLimitMax: v.GetInt("SSR_RATE_LIMIT_MAX"),
-				SSRTrustedIPs:   strings.Split(v.GetString("SSR_TRUSTED_IPS"), ","),
+				APIKey:            v.GetString("FRONTEND_API_KEY"),
+				URL:               v.GetString("FRONTEND_URL"),
+				AdsenseClient:     v.GetString("ADSENSE_CLIENT"),
+				CORSOrigins:       strings.Split(v.GetString("CORS_ALLOWED_ORIGINS"), ","),
+				RateLimit:         v.GetBool("FRONTEND_RATE_LIMIT"),
+				RateLimitMax:      v.GetInt("FRONTEND_RATE_LIMIT_MAX"),
+				RateLimitWindow:   v.GetInt("FRONTEND_RATE_LIMIT_WINDOW"),
+				LoginRateLimit:    v.GetInt("LOGIN_RATE_LIMIT"),
+				APIRateLimit:      v.GetInt("API_RATE_LIMIT"),
+				SSRRateLimitMax:   v.GetInt("SSR_RATE_LIMIT_MAX"),
+				ProxyRateLimitMax: v.GetInt("FRONTEND_PROXY_RATE_LIMIT_MAX"),
+				SSRTrustedIPs:     strings.Split(v.GetString("SSR_TRUSTED_IPS"), ","),
 			},
 			Database: DatabaseConfig{
 				Jordan: DBConnection{
@@ -439,9 +446,10 @@ func Load() *Config {
 				},
 			},
 			Google: GoogleConfig{
-				ClientID:     v.GetString("GOOGLE_CLIENT_ID"),
-				ClientSecret: v.GetString("GOOGLE_CLIENT_SECRET"),
-				RedirectURI:  v.GetString("GOOGLE_REDIRECT_URI"),
+				ClientID:         v.GetString("GOOGLE_CLIENT_ID"),
+				AllowedClientIDs: strings.Split(v.GetString("GOOGLE_ALLOWED_CLIENT_IDS"), ","),
+				ClientSecret:     v.GetString("GOOGLE_CLIENT_SECRET"),
+				RedirectURI:      v.GetString("GOOGLE_REDIRECT_URI"),
 			},
 			SearchConsole: SearchConsoleConfig{
 				Enabled:            v.GetBool("GSC_ENABLED"),

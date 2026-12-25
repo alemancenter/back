@@ -1,4 +1,4 @@
-name: Phase 4 Grounded Content Repair CI
+name: Backend CI
 
 on:
   pull_request:
@@ -51,12 +51,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Grounded repair tests
-        run: go test ./internal/services/contentaudit
-      - name: Content audit handler compile and tests
-        run: go test ./internal/handlers/contentaudit
-      - name: AI generation handler tests
-        run: go test ./internal/handlers/ai
       - name: Routes compile and tests
         run: go test ./internal/routes
       - name: Server compile

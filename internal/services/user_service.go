@@ -11,7 +11,10 @@ import (
 type UserService interface {
 	List(search, status, role, emailVerified string, limit, offset int) ([]models.User, int64, error)
 	GetUserActivity(id uint64, limit int) (*repositories.UserActivityData, error)
-	Search(query string) ([]models.User, error)
+	// Search matches names. Emails match partially only when matchEmails is set,
+	// otherwise only a complete address matches, so members cannot probe for them.
+	Search(query string, matchEmails bool) ([]models.User, error)
+	ListByRoles(search string, roles []string) ([]models.User, error)
 	GetByID(id uint64) (*models.User, error)
 	Create(req *CreateUserRequest, callerID uint) (*models.User, error)
 	Update(id uint64, req *UpdateUserRequest, callerID uint) (*models.User, error)
@@ -59,34 +62,134 @@ func NewUserService(repo repositories.UserRepository, securitySvc SecurityServic
 // Test seam only. Production behavior remains InvalidateUserCache.
 var invalidateUserServiceCache = InvalidateUserCache
 
-// requireSuperAdminForProtectedUser prevents ordinary administrators from
-// mutating a Super Admin account. Ordinary users remain manageable by callers
-// that have already passed the route-level "manage users" permission check.
-func (s *userService) requireSuperAdminForProtectedUser(user *models.User, callerID uint) error {
-	if user == nil || !user.HasRole("Super Admin") {
+// deniedError carries the message shown in the dashboard and matches ErrForbidden.
+type deniedError struct{ message string }
+
+func (e *deniedError) Error() string        { return e.message }
+func (e *deniedError) Is(target error) bool { return target == ErrForbidden }
+
+func denied(message string) error { return &deniedError{message: message} }
+
+func privilegeLevel(user *models.User) int {
+	switch {
+	case user.HasRole("Super Admin"):
+		return 2
+	case user.IsAdmin():
+		return 1
+	default:
+		return 0
+	}
+}
+
+// requireAuthorityOver stops callers from changing an account that ranks above
+// their own. The route only proves that the caller holds "manage users".
+func (s *userService) requireAuthorityOver(user *models.User, callerID uint) error {
+	if user == nil || privilegeLevel(user) == 0 {
 		return nil
 	}
-
-	if callerID == 0 {
-		return errors.New("غير مصرح بتنفيذ العملية")
-	}
-
-	caller, err := s.repo.FindByID(uint64(callerID))
+	caller, err := s.findCaller(callerID)
 	if err != nil {
-		return MapError(err)
+		return err
 	}
-
-	if !caller.HasRole("Super Admin") {
-		return errors.New("لا يحق لك تعديل حساب Super Admin")
+	if privilegeLevel(caller) < privilegeLevel(user) {
+		if user.HasRole("Super Admin") {
+			return denied("لا يحق لك تعديل حساب Super Admin")
+		}
+		return denied("لا يحق لك تعديل حساب Admin")
 	}
-
 	return nil
 }
 
-// requireSuperAdminForProtectedIDs applies the same protection to bulk
+func (s *userService) findCaller(callerID uint) (*models.User, error) {
+	if callerID == 0 {
+		return nil, denied("غير مصرح بتنفيذ العملية")
+	}
+	caller, err := s.repo.FindByID(uint64(callerID))
+	if err != nil {
+		return nil, MapError(err)
+	}
+	return caller, nil
+}
+
+// authorizeUpdate also covers password resets. Setting someone's password means
+// being able to sign in as them, so the caller must already hold every
+// permission that account has.
+func (s *userService) authorizeUpdate(id uint64, req *UpdateUserRequest, callerID uint) error {
+	user, err := s.repo.FindByID(id)
+	if err != nil {
+		return MapError(err)
+	}
+	if err := s.requireAuthorityOver(user, callerID); err != nil {
+		return err
+	}
+	if req.Password == "" || uint64(callerID) == id {
+		return nil
+	}
+	caller, err := s.findCaller(callerID)
+	if err != nil {
+		return err
+	}
+	if caller.IsAdmin() {
+		return nil
+	}
+	for _, permission := range effectivePermissions(user) {
+		if !caller.HasPermission(permission) {
+			return denied("لا يحق لك تغيير كلمة مرور حساب يملك صلاحيات لا تملكها")
+		}
+	}
+	return nil
+}
+
+func effectivePermissions(user *models.User) []string {
+	var names []string
+	for _, permission := range user.Permissions {
+		names = append(names, permission.Name)
+	}
+	for _, role := range user.Roles {
+		for _, permission := range role.Permissions {
+			names = append(names, permission.Name)
+		}
+	}
+	return names
+}
+
+// authorizeGrant limits what a caller can hand out: nobody grants a rank above
+// their own, and a non-admin cannot grant a permission they do not hold.
+// Anything the target already has may stay.
+func authorizeGrant(caller, target *models.User, roles []models.Role, permissions []models.Permission) error {
+	for _, role := range roles {
+		if role.Name == "Super Admin" && !caller.HasRole("Super Admin") {
+			return denied("لا يحق لك منح دور Super Admin")
+		}
+		if role.Name == "Admin" && !caller.IsAdmin() {
+			return denied("لا يحق لك منح دور Admin")
+		}
+	}
+	if caller.IsAdmin() {
+		return nil
+	}
+	allowed := func(name string) bool {
+		return caller.HasPermission(name) || (target != nil && target.HasPermission(name))
+	}
+	for _, role := range roles {
+		for _, permission := range role.Permissions {
+			if !allowed(permission.Name) {
+				return denied("لا يحق لك منح دور يحوي صلاحيات لا تملكها")
+			}
+		}
+	}
+	for _, permission := range permissions {
+		if !allowed(permission.Name) {
+			return denied("لا يحق لك منح صلاحية لا تملكها")
+		}
+	}
+	return nil
+}
+
+// requireAuthorityOverIDs applies the same protection to bulk
 // mutations. Missing/stale IDs retain the previous bulk semantics and are
 // ignored here; the repository remains authoritative for the actual mutation.
-func (s *userService) requireSuperAdminForProtectedIDs(ids []uint, callerID uint) error {
+func (s *userService) requireAuthorityOverIDs(ids []uint, callerID uint) error {
 	for _, id := range ids {
 		user, err := s.repo.FindByID(uint64(id))
 		if err != nil {
@@ -96,7 +199,7 @@ func (s *userService) requireSuperAdminForProtectedIDs(ids []uint, callerID uint
 			return MapError(err)
 		}
 
-		if err := s.requireSuperAdminForProtectedUser(user, callerID); err != nil {
+		if err := s.requireAuthorityOver(user, callerID); err != nil {
 			return err
 		}
 	}
@@ -115,11 +218,15 @@ func (s *userService) GetUserActivity(id uint64, limit int) (*repositories.UserA
 	return s.repo.GetUserActivity(id, limit)
 }
 
-func (s *userService) Search(query string) ([]models.User, error) {
+func (s *userService) ListByRoles(search string, roles []string) ([]models.User, error) {
+	return s.repo.ListByRoles(search, roles)
+}
+
+func (s *userService) Search(query string, matchEmails bool) ([]models.User, error) {
 	if len(query) < 2 {
 		return []models.User{}, nil
 	}
-	return s.repo.Search(query, 10)
+	return s.repo.Search(query, matchEmails, 10)
 }
 
 func (s *userService) GetByID(id uint64) (*models.User, error) {
@@ -149,21 +256,19 @@ func (s *userService) Create(req *CreateUserRequest, callerID uint) (*models.Use
 
 	if len(req.Roles) > 0 {
 		var requestedRoles []models.Role
-		if err := db.Where("id IN ?", req.Roles).Find(&requestedRoles).Error; err != nil {
+		if err := db.Preload("Permissions").Where("id IN ?", req.Roles).Find(&requestedRoles).Error; err != nil {
 			return nil, MapError(err)
 		}
 		if len(requestedRoles) != len(req.Roles) {
 			return nil, errors.New("تم إرسال دور غير موجود")
 		}
 
-		for _, role := range requestedRoles {
-			if role.Name == "Super Admin" {
-				caller, err := s.repo.FindByID(uint64(callerID))
-				if err != nil || !caller.HasRole("Super Admin") {
-					return nil, errors.New("لا يحق لك منح دور Super Admin")
-				}
-				break
-			}
+		caller, err := s.findCaller(callerID)
+		if err != nil {
+			return nil, err
+		}
+		if err := authorizeGrant(caller, nil, requestedRoles, nil); err != nil {
+			return nil, err
 		}
 	}
 
@@ -193,7 +298,7 @@ func (s *userService) Update(id uint64, req *UpdateUserRequest, callerID uint) (
 		return nil, MapError(err)
 	}
 
-	if err := s.requireSuperAdminForProtectedUser(user, callerID); err != nil {
+	if err := s.authorizeUpdate(id, req, callerID); err != nil {
 		return nil, err
 	}
 
@@ -240,7 +345,7 @@ func (s *userService) Update(id uint64, req *UpdateUserRequest, callerID uint) (
 
 func (s *userService) UpdateRolesPermissions(id uint64, req *RolesPermissionsRequest, callerID uint) error {
 	if callerID == 0 {
-		return errors.New("غير مصرح بتنفيذ العملية")
+		return denied("غير مصرح بتنفيذ العملية")
 	}
 
 	if uint64(callerID) == id {
@@ -253,7 +358,7 @@ func (s *userService) UpdateRolesPermissions(id uint64, req *RolesPermissionsReq
 	}
 
 	if !caller.HasPermission("manage roles") && !caller.HasRole("Super Admin") {
-		return errors.New("لا تملك صلاحية إدارة الأدوار")
+		return denied("لا تملك صلاحية إدارة الأدوار")
 	}
 
 	user, err := s.repo.FindByID(id)
@@ -261,15 +366,15 @@ func (s *userService) UpdateRolesPermissions(id uint64, req *RolesPermissionsReq
 		return MapError(err)
 	}
 
-	if user.HasRole("Super Admin") && !caller.HasRole("Super Admin") {
-		return errors.New("لا يحق لك تعديل حساب Super Admin")
+	if err := s.requireAuthorityOver(user, callerID); err != nil {
+		return err
 	}
 
 	db := s.repo.GetDB()
 
 	var requestedRoles []models.Role
 	if len(req.Roles) > 0 {
-		if err := db.Where("id IN ?", req.Roles).Find(&requestedRoles).Error; err != nil {
+		if err := db.Preload("Permissions").Where("id IN ?", req.Roles).Find(&requestedRoles).Error; err != nil {
 			return MapError(err)
 		}
 
@@ -278,10 +383,18 @@ func (s *userService) UpdateRolesPermissions(id uint64, req *RolesPermissionsReq
 		}
 	}
 
-	for _, role := range requestedRoles {
-		if role.Name == "Super Admin" && !caller.HasRole("Super Admin") {
-			return errors.New("لا يحق لك منح دور Super Admin")
+	var requestedPermissions []models.Permission
+	if len(req.Permissions) > 0 {
+		if err := db.Where("id IN ?", req.Permissions).Find(&requestedPermissions).Error; err != nil {
+			return MapError(err)
 		}
+		if len(requestedPermissions) != len(req.Permissions) {
+			return errors.New("تم إرسال صلاحية غير موجودة")
+		}
+	}
+
+	if err := authorizeGrant(caller, user, requestedRoles, requestedPermissions); err != nil {
+		return err
 	}
 
 	if err := AssignRoles(db, user.ID, req.Roles); err != nil {
@@ -306,7 +419,7 @@ func (s *userService) Delete(id uint64, callerID uint) error {
 		return MapError(err)
 	}
 
-	if err := s.requireSuperAdminForProtectedUser(user, callerID); err != nil {
+	if err := s.requireAuthorityOver(user, callerID); err != nil {
 		return err
 	}
 
@@ -333,7 +446,7 @@ func (s *userService) BulkDelete(ids []uint, callerID uint) (int, error) {
 		return 0, nil
 	}
 
-	if err := s.requireSuperAdminForProtectedIDs(filteredIDs, callerID); err != nil {
+	if err := s.requireAuthorityOverIDs(filteredIDs, callerID); err != nil {
 		return 0, err
 	}
 
@@ -345,7 +458,7 @@ func (s *userService) BulkDelete(ids []uint, callerID uint) (int, error) {
 }
 
 func (s *userService) UpdateStatus(ids []uint, status string, callerID uint) error {
-	if err := s.requireSuperAdminForProtectedIDs(ids, callerID); err != nil {
+	if err := s.requireAuthorityOverIDs(ids, callerID); err != nil {
 		return err
 	}
 

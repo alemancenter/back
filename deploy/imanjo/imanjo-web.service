@@ -4,7 +4,11 @@ After=network.target imanjo-api.service
 
 [Service]
 Type=simple
-User=root
+# Never run the public web process as root. Create the user once with:
+#   useradd --system --no-create-home --shell /usr/sbin/nologin imanjo
+# It needs read access to WorkingDirectory; no write access is required.
+User=imanjo
+Group=imanjo
 # Confirm this path against the real VHost layout for imanjo.com before deploying — this
 # mirrors the api service's convention (httpdocs under a per-domain VHost dir), but there
 # was no existing frontend systemd unit to confirm against: the OLD frontend ran under PM2
@@ -15,7 +19,9 @@ WorkingDirectory=/var/www/vhosts/imanjo.com/httpdocs
 Environment=PORT=8080
 Environment=HOST=127.0.0.1
 Environment=NODE_ENV=production
-EnvironmentFile=/var/www/vhosts/imanjo.com/httpdocs/.env
+# Kept outside httpdocs so a web server mistake cannot expose it:
+#   install -m 600 -o root -g root httpdocs/.env /etc/imanjo/web.env
+EnvironmentFile=/etc/imanjo/web.env
 ExecStart=/usr/bin/node dist/server/entry.mjs
 Restart=always
 RestartSec=5
@@ -25,6 +31,10 @@ SyslogIdentifier=imanjo-web
 
 LimitNOFILE=65536
 NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

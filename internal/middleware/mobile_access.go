@@ -48,16 +48,24 @@ func newMobileVerifier(cfg *config.Config) tokenVerifier {
 	return appcheck.NewVerifier(m.ProjectNumber, ids, appcheck.NewRemoteKeys(appcheck.DefaultJWKSURL, http.DefaultClient))
 }
 
-// allowMobile reports whether this is the mobile app calling one of its routes.
+type mobileAccess int
+
+const (
+	notMobile mobileAccess = iota
+	mobileAllowed
+	mobileRejected
+)
+
+// checkMobile reports whether this is the mobile app calling one of its routes.
 // Monitor mode lets unproven requests through, but only to those same routes.
-func allowMobile(c *fiber.Ctx, cfg *config.Config, v tokenVerifier) bool {
+func checkMobile(c *fiber.Ctx, cfg *config.Config, v tokenVerifier) mobileAccess {
 	mode := cfg.Mobile.AppCheckMode
 	if v == nil || (mode != config.AppCheckMonitor && mode != config.AppCheckEnforce) {
-		return false
+		return notMobile
 	}
 	token := c.Get(appCheckHeader)
 	if token == "" || !isMobileRoute(c.Method(), c.Path()) {
-		return false
+		return notMobile
 	}
 	if _, err := v.Verify(c.UserContext(), token); err != nil {
 		logger.Warn("[AppCheck] token rejected",
@@ -66,9 +74,11 @@ func allowMobile(c *fiber.Ctx, cfg *config.Config, v tokenVerifier) bool {
 			zap.String("ip", utils.GetClientIP(c)),
 			zap.Error(err),
 		)
-		return mode == config.AppCheckMonitor
+		if mode == config.AppCheckEnforce {
+			return mobileRejected
+		}
 	}
-	return true
+	return mobileAllowed
 }
 
 // mobileRateKey counts signed-in users one by one, because a school or a phone

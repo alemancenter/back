@@ -74,8 +74,47 @@ func TestStaleKeysSurviveFetchFailure(t *testing.T) {
 			t.Fatalf("lost the known key: %v", err)
 		}
 	}
+	for i := 0; hits.Load() < 2 && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond) // the refresh runs in the background
+	}
 	if hits.Load() != 2 {
 		t.Fatalf("an outage caused %d fetches, want 2", hits.Load())
+	}
+}
+
+func TestFailedFirstFetchIsRetriedSoon(t *testing.T) {
+	keys, _, fail := keyServer(t)
+	now := time.Now()
+	keys.now = func() time.Time { return now }
+	fail.Store(true)
+	if _, err := keys.Key(context.Background(), "k1"); err == nil {
+		t.Fatal("got a key from a failing server")
+	}
+	fail.Store(false)
+	now = now.Add(11 * time.Second)
+	if _, err := keys.Key(context.Background(), "k1"); err != nil {
+		t.Fatalf("still locked out: %v", err)
+	}
+}
+
+func TestKnownKeyNeverWaitsForRefresh(t *testing.T) {
+	release := make(chan struct{})
+	keys, _, _ := keyServer(t)
+	_, _ = keys.Key(context.Background(), "k1")
+	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer slow.Close()
+	defer close(release)
+	keys.url = slow.URL
+	later := time.Now().Add(7 * time.Hour)
+	keys.now = func() time.Time { return later }
+	start := time.Now()
+	for range 3 {
+		if _, err := keys.Key(context.Background(), "k1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("waited %v", d)
 	}
 }
 

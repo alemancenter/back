@@ -17,9 +17,10 @@ import (
 const DefaultJWKSURL = "https://firebaseappcheck.googleapis.com/v1/jwks"
 
 const (
-	keysMaxAge    = 6 * time.Hour
-	keysRetryWait = 5 * time.Minute
-	fetchTimeout  = 5 * time.Second
+	keysMaxAge     = 6 * time.Hour
+	keysRetryWait  = 5 * time.Minute  // after a good fetch, for unknown keys
+	keysFailedWait = 10 * time.Second // after a failed one
+	fetchTimeout   = 5 * time.Second
 )
 
 // KeySource finds the public key a token names in its header.
@@ -27,9 +28,9 @@ type KeySource interface {
 	Key(ctx context.Context, kid string) (*rsa.PublicKey, error)
 }
 
-// RemoteKeys caches a JWKS document. It asks the network at most once per
-// keysRetryWait after the first attempt, whatever callers send, and keeps
-// serving the last known keys while the network is down.
+// RemoteKeys caches a JWKS document. A known key is always answered at once and
+// refreshed in the background; only an unknown one waits for the network. One
+// fetch runs at a time, spaced out whatever callers send.
 type RemoteKeys struct {
 	url    string
 	client *http.Client
@@ -39,35 +40,63 @@ type RemoteKeys struct {
 	keys      map[string]*rsa.PublicKey
 	fetched   time.Time
 	attempted time.Time
+	lastErr   error
+	inflight  chan struct{} // closed when the running fetch ends
 }
 
 func NewRemoteKeys(url string, client *http.Client) *RemoteKeys {
 	return &RemoteKeys{url: url, client: client, now: time.Now}
 }
 
-func (r *RemoteKeys) Key(_ context.Context, kid string) (*rsa.PublicKey, error) {
+func (r *RemoteKeys) Key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	now := r.now()
 	key := r.keys[kid]
-	stale := key == nil || now.Sub(r.fetched) > keysMaxAge
-	if stale && (r.attempted.IsZero() || now.Sub(r.attempted) >= keysRetryWait) {
+	wait := keysRetryWait
+	if r.lastErr != nil {
+		wait = keysFailedWait
+	}
+	if (key == nil || now.Sub(r.fetched) > keysMaxAge) && r.inflight == nil && now.Sub(r.attempted) >= wait {
 		r.attempted = now
-		// Not tied to the caller: one cancelled request must not leave every
-		// other one waiting keysRetryWait for the next attempt.
-		keys, err := r.fetch()
-		if err == nil {
-			r.keys, r.fetched = keys, now
-			key = keys[kid]
-		} else if key == nil {
-			return nil, fmt.Errorf("fetch App Check keys: %w", err)
+		r.inflight = make(chan struct{})
+		go r.refresh(now, r.inflight)
+	}
+	running := r.inflight
+	r.mu.Unlock()
+
+	if key != nil {
+		return key, nil
+	}
+	if running != nil {
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
-	if key == nil {
-		return nil, errors.New("unknown App Check key")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if key = r.keys[kid]; key != nil {
+		return key, nil
 	}
-	return key, nil
+	if r.lastErr != nil {
+		return nil, fmt.Errorf("fetch App Check keys: %w", r.lastErr)
+	}
+	return nil, errors.New("unknown App Check key")
+}
+
+// refresh is not tied to a caller, so a cancelled request cannot waste the
+// attempt for everyone else.
+func (r *RemoteKeys) refresh(now time.Time, done chan struct{}) {
+	keys, err := r.fetch()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lastErr = err
+	if err == nil {
+		r.keys, r.fetched = keys, now
+	}
+	r.inflight = nil
+	close(done)
 }
 
 func (r *RemoteKeys) fetch() (map[string]*rsa.PublicKey, error) {

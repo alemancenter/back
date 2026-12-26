@@ -80,9 +80,13 @@ func frontendGuardWith(cfg *config.Config, mobile tokenVerifier) fiber.Handler {
 		}
 
 		// The mobile app calls the API host directly, on its own routes only.
-		if allowMobile(c, cfg, mobile) {
+		switch checkMobile(c, cfg, mobile) {
+		case mobileAllowed:
 			c.Locals("client_type", clientTypeMobile)
 			return continueWithCountry(c, cfg)
+		case mobileRejected:
+			// Not a 404: the app would read that as "content deleted".
+			return utils.ForbiddenCode(c, "APP_CHECK_FAILED", "تعذّر التحقق من التطبيق")
 		}
 
 		// 2. The public api.imanjo.com host is not a public data surface.

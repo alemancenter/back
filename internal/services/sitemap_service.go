@@ -280,6 +280,13 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 			Priority:   "1.0",
 		})
 
+		// News list
+		set.URLs = append(set.URLs, urlEntry{
+			Loc:        fmt.Sprintf("%s/%s/news", base, cc),
+			ChangeFreq: "daily",
+			Priority:   "0.7",
+		})
+
 		// Categories
 		cats, err := s.repo.GetActiveCategories(dbCode)
 		if err == nil {

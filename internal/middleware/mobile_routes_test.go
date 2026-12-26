@@ -18,6 +18,11 @@ GET /api/articles/2457
 POST /api/articles/2457/increment-view
 GET /api/articles/file/9/download-url
 GET /api/articles/download
+GET /api/categories
+GET /api/posts
+GET /api/posts/17
+GET /api/posts/file/9/download-url
+GET /api/posts/download
 POST /api/auth/register
 POST /api/auth/login
 POST /api/auth/refresh
@@ -46,6 +51,10 @@ POST /api/dashboard/notifications/broadcast
 POST /api/dashboard/notifications/prune
 DELETE /api/dashboard/notifications/broadcast
 POST /api/articles
+POST /api/posts
+DELETE /api/posts/17
+GET /api/dashboard/posts
+GET /api/dashboard/categories
 DELETE /api/articles/2457
 GET /api/DASHBOARD/users
 GET /api/articles/../dashboard/users

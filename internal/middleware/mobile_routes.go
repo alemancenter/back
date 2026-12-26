@@ -19,6 +19,11 @@ GET    /articles/:num
 POST   /articles/:num/increment-view
 GET    /articles/file/:num/download-url
 GET    /articles/download
+GET    /categories
+GET    /posts
+GET    /posts/:num
+GET    /posts/file/:num/download-url
+GET    /posts/download
 POST   /auth/register
 POST   /auth/login
 POST   /auth/refresh

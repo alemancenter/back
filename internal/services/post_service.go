@@ -24,7 +24,8 @@ type PostService interface {
 }
 
 type CreatePostRequest struct {
-	CategoryID      uint   `json:"category_id" form:"category_id" validate:"required"`
+	CategoryID      uint   `json:"category_id" form:"category_id" validate:"required_unless=Kind news"`
+	Kind            string `json:"kind" form:"kind" validate:"omitempty,oneof=post news"`
 	Title           string `json:"title" form:"title" validate:"required,min=3,max=500"`
 	Content         string `json:"content" form:"content" validate:"required"`
 	Alt             string `json:"alt" form:"alt" validate:"omitempty,max=255"`
@@ -198,6 +199,10 @@ func (s *postService) Create(countryID database.CountryID, countryCode string, u
 		IsActive:   req.IsActive,
 		IsFeatured: req.IsFeatured,
 		Country:    countryCode,
+		Kind:       models.PostKindPost,
+	}
+	if req.Kind == models.PostKindNews {
+		post.Kind = models.PostKindNews
 	}
 
 	if req.CategoryID > 0 {
@@ -263,7 +268,11 @@ func (s *postService) Update(countryID database.CountryID, id uint64, req *Updat
 	}
 
 	if req.CategoryID != nil {
-		post.CategoryID = req.CategoryID
+		if *req.CategoryID > 0 {
+			post.CategoryID = req.CategoryID
+		} else if post.Kind == models.PostKindNews {
+			post.CategoryID = nil
+		}
 	}
 	if req.Title != "" {
 		title := sanitizePostPlainText(req.Title)

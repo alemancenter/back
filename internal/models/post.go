@@ -4,10 +4,19 @@ import (
 	"time"
 )
 
-// Post represents a forum/news post
+// The kinds of posts. News has its own pages in the site, the dashboard and the
+// mobile app, and shares everything else with posts: images, attachments, SEO
+// and the sitemap.
+const (
+	PostKindPost = "post"
+	PostKindNews = "news"
+)
+
+// Post represents a post in a section, or an educational news item
 type Post struct {
 	ID              uint      `gorm:"primaryKey" json:"id"`
 	CategoryID      *uint     `gorm:"index" json:"category_id,omitempty"`
+	Kind            string    `gorm:"type:varchar(20);not null;default:'post';index:idx_posts_kind" json:"kind"`
 	Title           string    `gorm:"type:varchar(500);not null" json:"title"`
 	Slug            string    `gorm:"type:varchar(550);unique" json:"slug"`
 	Content         string    `gorm:"type:longtext" json:"content"`
@@ -40,6 +49,7 @@ type PostFilter struct {
 	Search     string
 	Featured   string
 	IsActive   *bool
+	Kind       string // empty means every kind
 }
 
 func (Post) TableName() string { return "posts" }

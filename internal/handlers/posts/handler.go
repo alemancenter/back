@@ -78,6 +78,19 @@ func NewWithFileService(
 	return h
 }
 
+// kindFilter reads ?kind=post|news|all. Without it only posts are listed, so
+// news never slips into the pages that existed before it.
+func kindFilter(c *fiber.Ctx) string {
+	switch c.Query("kind") {
+	case "all":
+		return ""
+	case models.PostKindNews:
+		return models.PostKindNews
+	default:
+		return models.PostKindPost
+	}
+}
+
 // List returns a paginated list of published posts
 // @Summary List Public Posts
 // @Description Returns a paginated list of active/published posts
@@ -109,6 +122,7 @@ func (h *Handler) List(c *fiber.Ctx) error {
 		CategoryID: catID,
 		Search:     c.Query("search"),
 		Featured:   c.Query("featured"),
+		Kind:       kindFilter(c),
 		IsActive:   &activeOnly,
 	}
 
@@ -244,6 +258,7 @@ func (h *Handler) DashboardList(c *fiber.Ctx) error {
 		CategoryID: catID,
 		Search:     c.Query("search"),
 		Featured:   c.Query("featured"),
+		Kind:       kindFilter(c),
 	}
 	if raw := c.Query("is_active"); raw == "1" {
 		t := true
@@ -362,11 +377,15 @@ func (h *Handler) DashboardCreate(c *fiber.Ctx) error {
 		if userID != nil {
 			includeIDs = append(includeIDs, *userID)
 		}
+		label := "منشور"
+		if post.Kind == models.PostKindNews {
+			label = "خبر"
+		}
 		go func() {
 			_ = h.notification.NotifyUsersWithPermissions(
 				"App\\Notifications\\PostCreated",
-				fmt.Sprintf("منشور جديد: %s", post.Title),
-				fmt.Sprintf("تم إنشاء منشور جديد بعنوان \"%s\"", post.Title),
+				fmt.Sprintf("%s جديد: %s", label, post.Title),
+				fmt.Sprintf("تم إنشاء %s جديد بعنوان \"%s\"", label, post.Title),
 				fmt.Sprintf("/%s/posts/%d", database.CountryCode(countryID), post.ID),
 				[]string{"manage posts", "manage notifications"},
 				includeIDs...,

@@ -49,6 +49,9 @@ func (r *postRepository) ListPaginated(countryID database.CountryID, filter *mod
 		if filter.IsActive != nil {
 			query = query.Where("is_active = ?", *filter.IsActive)
 		}
+		if filter.Kind != "" {
+			query = query.Where("kind = ?", filter.Kind)
+		}
 		if filter.CategoryID != nil {
 			query = query.Where("category_id = ?", *filter.CategoryID)
 		}

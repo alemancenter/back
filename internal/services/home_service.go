@@ -16,6 +16,7 @@ type HomeData struct {
 	Articles      []models.Article     `json:"articles"`
 	Posts         []models.Post        `json:"posts"`
 	FeaturedPosts []models.Post        `json:"featured_posts"`
+	News          []models.Post        `json:"news"`
 	Categories    []models.Category    `json:"categories"`
 	Classes       []models.SchoolClass `json:"classes"`
 	Settings      map[string]string    `json:"settings"`
@@ -83,6 +84,7 @@ func (s *homeService) GetHome(ctx context.Context, countryID database.CountryID)
 	postsFilter := &models.PostFilter{
 		Search:   "",
 		IsActive: &activeTrue,
+		Kind:     models.PostKindPost,
 	}
 	// Need to check how ListPaginated filters by active, usually it's handled in the repo
 	posts, _, err := s.postRepo.ListPaginated(countryID, postsFilter, 6, 0)
@@ -95,12 +97,23 @@ func (s *homeService) GetHome(ctx context.Context, countryID database.CountryID)
 	featuredFilter := &models.PostFilter{
 		Featured: "1", // Use "1" as repository checks for "1"
 		IsActive: &activeTrue,
+		Kind:     models.PostKindPost,
 	}
 	featuredPosts, _, err := s.postRepo.ListPaginated(countryID, featuredFilter, 6, 0)
 	if err != nil {
 		return nil, MapError(err)
 	}
 	data.FeaturedPosts = featuredPosts
+
+	// Get News
+	news, _, err := s.postRepo.ListPaginated(countryID, &models.PostFilter{
+		IsActive: &activeTrue,
+		Kind:     models.PostKindNews,
+	}, 3, 0)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	data.News = news
 
 	// Get Categories
 	categories, err := s.categoryRepo.FindAllActive(countryID)

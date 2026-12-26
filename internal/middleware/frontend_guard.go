@@ -23,6 +23,10 @@ func FrontendGuard() fiber.Handler {
 }
 
 func frontendGuard(cfg *config.Config) fiber.Handler {
+	return frontendGuardWith(cfg, newMobileVerifier(cfg))
+}
+
+func frontendGuardWith(cfg *config.Config, mobile tokenVerifier) fiber.Handler {
 	// Paths excluded from frontend guard validation.
 	// OAuth redirect/callback URLs come from external providers (Google, Facebook)
 	// without X-Frontend-Key or controlled Origin headers — they must bypass the guard.
@@ -73,6 +77,16 @@ func frontendGuard(cfg *config.Config) fiber.Handler {
 				zap.String("real_ip", c.IP()),
 			)
 			return continueWithCountry(c, cfg)
+		}
+
+		// The mobile app calls the API host directly, on its own routes only.
+		switch checkMobile(c, cfg, mobile) {
+		case mobileAllowed:
+			c.Locals("client_type", clientTypeMobile)
+			return continueWithCountry(c, cfg)
+		case mobileRejected:
+			// Not a 404: the app would read that as "content deleted".
+			return utils.ForbiddenCode(c, "APP_CHECK_FAILED", "تعذّر التحقق من التطبيق")
 		}
 
 		// 2. The public api.imanjo.com host is not a public data surface.
@@ -255,12 +269,22 @@ func frontendRateLimited(c *fiber.Ctx, cfg *config.Config, countryID database.Co
 	if c.Locals("client_type") == "frontend_marker" && cfg.Frontend.ProxyRateLimitMax > 0 {
 		maxReqs = cfg.Frontend.ProxyRateLimitMax
 	}
+	who := clientIP
+	mobile := c.Locals("client_type") == clientTypeMobile
+	if mobile {
+		key, isUser := mobileRateKey(c)
+		who, maxReqs = "mobile:"+key, cfg.Mobile.GuestRateMax
+		if isUser {
+			maxReqs = cfg.Mobile.UserRateMax
+		}
+	}
 	if limit, ok := c.Locals("rate_limit_max").(int); ok {
 		maxReqs = limit
 	}
 
 	path := c.Path()
-	if strings.Contains(path, "/auth/login") || strings.Contains(path, "/auth/register") {
+	// The app's sign-in is limited by AuthRateLimit, per account as well as per IP.
+	if !mobile && (strings.Contains(path, "/auth/login") || strings.Contains(path, "/auth/register")) {
 		maxReqs = cfg.Frontend.LoginRateLimit
 	}
 	if maxReqs <= 0 {
@@ -272,7 +296,7 @@ func frontendRateLimited(c *fiber.Ctx, cfg *config.Config, countryID database.Co
 		window = time.Minute
 	}
 
-	count, err := countFrontendRequest(database.CountryCode(countryID)+":"+clientIP+":"+path, window)
+	count, err := countFrontendRequest(database.CountryCode(countryID)+":"+who+":"+path, window)
 	if err != nil {
 		// Fail open: this limit covers every public page, so failing closed
 		// would turn a Redis outage into a full site outage.

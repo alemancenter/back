@@ -74,6 +74,7 @@ type Config struct {
 	App           AppConfig
 	JWT           JWTConfig
 	Frontend      FrontendConfig
+	Mobile        MobileConfig
 	Database      DatabaseConfig
 	Redis         RedisConfig
 	Mail          MailConfig
@@ -122,6 +123,22 @@ type FrontendConfig struct {
 	// than RateLimitMax because a school shares one public IP.
 	ProxyRateLimitMax int
 	SSRTrustedIPs     []string
+}
+
+// App Check modes. Monitor logs bad tokens but lets them through.
+const (
+	AppCheckOff     = "off"
+	AppCheckMonitor = "monitor"
+	AppCheckEnforce = "enforce"
+)
+
+// MobileConfig controls the mobile app's direct access to the API host.
+type MobileConfig struct {
+	AppCheckMode  string
+	ProjectNumber string
+	AppIDs        []string
+	GuestRateMax  int // per IP, which a whole school may share
+	UserRateMax   int // per signed-in user
 }
 
 type DBConnection struct {
@@ -283,6 +300,9 @@ func Load() *Config {
 		v.SetDefault("FRONTEND_RATE_LIMIT_WINDOW", 60)
 		v.SetDefault("FRONTEND_PROXY_RATE_LIMIT_MAX", 1200)
 		v.SetDefault("LOGIN_RATE_LIMIT", 5)
+		v.SetDefault("APP_CHECK_MODE", AppCheckOff)
+		v.SetDefault("MOBILE_GUEST_RATE_LIMIT_MAX", 600)
+		v.SetDefault("MOBILE_USER_RATE_LIMIT_MAX", 120)
 		v.SetDefault("API_RATE_LIMIT", 60)
 		v.SetDefault("SSR_RATE_LIMIT_MAX", 2000)
 		v.SetDefault("MAIL_PORT", 587)
@@ -370,6 +390,13 @@ func Load() *Config {
 				SSRRateLimitMax:   v.GetInt("SSR_RATE_LIMIT_MAX"),
 				ProxyRateLimitMax: v.GetInt("FRONTEND_PROXY_RATE_LIMIT_MAX"),
 				SSRTrustedIPs:     strings.Split(v.GetString("SSR_TRUSTED_IPS"), ","),
+			},
+			Mobile: MobileConfig{
+				AppCheckMode:  strings.ToLower(strings.TrimSpace(v.GetString("APP_CHECK_MODE"))),
+				ProjectNumber: strings.TrimSpace(v.GetString("FIREBASE_PROJECT_NUMBER")),
+				AppIDs:        strings.Fields(strings.ReplaceAll(v.GetString("APP_CHECK_APP_IDS"), ",", " ")),
+				GuestRateMax:  v.GetInt("MOBILE_GUEST_RATE_LIMIT_MAX"),
+				UserRateMax:   v.GetInt("MOBILE_USER_RATE_LIMIT_MAX"),
 			},
 			Database: DatabaseConfig{
 				Jordan: DBConnection{

@@ -154,6 +154,18 @@ func main() {
 			if err := db.AutoMigrate(migrateTargets...); err != nil {
 				logger.Fatal("auto-migrate failed", zap.String("country", database.CountryCode(id)), zap.Error(err))
 			}
+			// posts predates this program (Laravel), so only the missing column is added
+			// and the rest of the table is left as it is. Existing rows become posts.
+			if !db.Migrator().HasColumn(&models.Post{}, "Kind") {
+				if err := db.Migrator().AddColumn(&models.Post{}, "Kind"); err != nil {
+					logger.Fatal("failed to add posts.kind", zap.String("country", database.CountryCode(id)), zap.Error(err))
+				}
+			}
+			if !db.Migrator().HasIndex(&models.Post{}, "idx_posts_kind") {
+				if err := db.Migrator().CreateIndex(&models.Post{}, "idx_posts_kind"); err != nil {
+					logger.Fatal("failed to index posts.kind", zap.String("country", database.CountryCode(id)), zap.Error(err))
+				}
+			}
 			// One-time classification for rows written before is_human_public existed — see
 			// AnalyticsRepository.BackfillIsHumanPublic. Safe to run every --migrate-only pass:
 			// the query only ever touches is_human_public = 0 rows, so it's a no-op once caught up.
@@ -217,6 +229,9 @@ func main() {
 		var count int64
 		if err := dbManager.Get(id).Table("imanjo_schema_revisions").Where("version = ?", "20260906_hardening_v1").Count(&count).Error; err != nil || count != 1 {
 			logger.Fatal("Run the binary with --migrate-only before starting this release", zap.Error(err))
+		}
+		if !dbManager.Get(id).Migrator().HasColumn(&models.Post{}, "Kind") {
+			logger.Fatal("posts.kind is missing: run the binary with --migrate-only before starting this release", zap.String("country", database.CountryCode(id)))
 		}
 	}
 	if !database.DB().Migrator().HasTable(&models.AccessTokenRevocation{}) {

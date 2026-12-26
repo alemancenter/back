@@ -116,7 +116,7 @@ func (r *articleRepository) List(countryID database.CountryID, pag utils.Paginat
 			)
 		}
 		if filter.Query != "" {
-			query = query.Where("title LIKE ?", "%"+filter.Query+"%")
+			query = applyTitleSearch(query, filter.Query)
 		}
 
 		if filter.Order != "" && allowedArticleOrders[filter.Order] {

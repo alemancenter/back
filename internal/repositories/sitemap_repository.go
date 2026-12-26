@@ -257,7 +257,7 @@ func (r *sitemapRepository) GetRecentNews(dbCode string, since time.Time) ([]Sit
 	err := db.Raw(`SELECT p.id, p.title, p.created_at published_at
 		FROM posts p
 		LEFT JOIN seo_metadata sm ON sm.content_type = 'post' AND sm.content_id = p.id
-		WHERE p.is_active = 1 AND p.created_at >= ? AND (sm.id IS NULL OR sm.robots_index = 1)
+		WHERE p.is_active = 1 AND p.kind = 'news' AND p.created_at >= ? AND (sm.id IS NULL OR sm.robots_index = 1)
 		ORDER BY p.created_at DESC`, since.UTC()).Scan(&rows).Error
 	return rows, err
 }

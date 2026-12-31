@@ -12,6 +12,7 @@ import (
 
 type SitemapRepository interface {
 	GetSiteURL() (string, error)
+	GetSiteName(dbCode string) (string, error)
 	GetActiveArticles(dbCode string) ([]struct {
 		ID        uint      `gorm:"column:id"`
 		UpdatedAt time.Time `gorm:"column:updated_at"`
@@ -73,6 +74,19 @@ func (r *sitemapRepository) GetSiteURL() (string, error) {
 		return *s.Value, nil
 	}
 	return "", nil
+}
+
+// GetSiteName returns the country's site name setting, or "" when it is not set.
+func (r *sitemapRepository) GetSiteName(dbCode string) (string, error) {
+	db := database.GetManager().GetByCode(dbCode)
+	var rows []models.Setting
+	if err := db.Where("`key` = ?", "site_name").Limit(1).Find(&rows).Error; err != nil {
+		return "", err
+	}
+	if len(rows) == 0 || rows[0].Value == nil {
+		return "", nil
+	}
+	return strings.TrimSpace(*rows[0].Value), nil
 }
 
 func (r *sitemapRepository) GetActiveArticles(dbCode string) ([]struct {

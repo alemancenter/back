@@ -33,6 +33,7 @@ import (
 
 	"github.com/imanjo/fiber-api/internal/contentquality"
 	"github.com/imanjo/fiber-api/internal/database"
+	"github.com/imanjo/fiber-api/internal/models"
 	"github.com/imanjo/fiber-api/internal/utils"
 )
 

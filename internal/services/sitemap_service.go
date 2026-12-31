@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/imanjo/fiber-api/internal/config"
+	"github.com/imanjo/fiber-api/internal/models"
 	"github.com/imanjo/fiber-api/internal/repositories"
 	"github.com/imanjo/fiber-api/pkg/logger"
 	"go.uber.org/zap"

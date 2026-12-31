@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/imanjo/fiber-api/internal/database"
+	"github.com/imanjo/fiber-api/internal/models"
 )
 
 // HumanReviewItem is one AI policy fix awaiting a human decision. Original* fields are

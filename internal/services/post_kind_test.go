@@ -47,6 +47,10 @@ func TestPostService_Kind(t *testing.T) {
 		assert.Equal(t, want, saved.Kind)
 		assert.Nil(t, saved.CategoryID)
 	}
+
+	_, _, err := svc.Create(database.CountryJordan, "jo", nil, &CreatePostRequest{Title: "خبر", Content: "نص", Kind: "news", CategoryID: 3}, "")
+	assert.NoError(t, err)
+	assert.Nil(t, saved.CategoryID, "news never gets a section")
 }
 
 func TestPostService_UpdateSection(t *testing.T) {
@@ -66,4 +70,11 @@ func TestPostService_UpdateSection(t *testing.T) {
 		assert.Equal(t, tc.want, post.CategoryID, "an empty section is removed from news only")
 		assert.Equal(t, tc.kind, post.Kind)
 	}
+
+	repo.FindByIDFunc = func(database.CountryID, uint64) (*models.Post, error) {
+		return &models.Post{ID: 1, Title: "خبر", Kind: models.PostKindNews, CategoryID: &section}, nil
+	}
+	post, _, err := svc.Update(database.CountryJordan, 1, &UpdatePostRequest{CategoryID: &section}, 0, true)
+	assert.NoError(t, err)
+	assert.Nil(t, post.CategoryID, "a section sent by an older form is ignored")
 }

@@ -36,6 +36,7 @@ type ArticleRepository interface {
 // post repositories so ArticleService/PostService can run the same save-time duplicate check.
 type ContentCorpusRow struct {
 	ID      uint64 `gorm:"column:id"`
+	Kind    string `gorm:"column:kind"` // posts only: post or news
 	Title   string `gorm:"column:title"`
 	Content string `gorm:"column:content"`
 }

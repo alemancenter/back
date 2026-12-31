@@ -377,16 +377,13 @@ func (h *Handler) DashboardCreate(c *fiber.Ctx) error {
 		if userID != nil {
 			includeIDs = append(includeIDs, *userID)
 		}
-		label := "منشور"
-		if post.Kind == models.PostKindNews {
-			label = "خبر"
-		}
+		label, _ := kindLabels(post.Kind)
 		go func() {
 			_ = h.notification.NotifyUsersWithPermissions(
 				"App\\Notifications\\PostCreated",
 				fmt.Sprintf("%s جديد: %s", label, post.Title),
 				fmt.Sprintf("تم إنشاء %s جديد بعنوان \"%s\"", label, post.Title),
-				fmt.Sprintf("/%s/posts/%d", database.CountryCode(countryID), post.ID),
+				models.PostPath(database.CountryCode(countryID), post.Kind, post.ID),
 				[]string{"manage posts", "manage notifications"},
 				includeIDs...,
 			)
@@ -501,12 +498,13 @@ func (h *Handler) DashboardUpdate(c *fiber.Ctx) error {
 		if post.AuthorID != nil {
 			includeIDs = append(includeIDs, *post.AuthorID)
 		}
+		label, theLabel := kindLabels(post.Kind)
 		go func() {
 			_ = h.notification.NotifyUsersWithPermissions(
 				"App\\Notifications\\PostUpdated",
-				"تم تحديث منشور",
-				fmt.Sprintf("تم تحديث المنشور: %s", post.Title),
-				fmt.Sprintf("/%s/posts/%d", database.CountryCode(countryID), post.ID),
+				"تم تحديث "+label,
+				fmt.Sprintf("تم تحديث %s: %s", theLabel, post.Title),
+				models.PostPath(database.CountryCode(countryID), post.Kind, post.ID),
 				[]string{"manage posts", "manage notifications"},
 				includeIDs...,
 			)
@@ -575,12 +573,13 @@ func (h *Handler) DashboardToggleStatus(c *fiber.Ctx) error {
 		if newStatus {
 			statusLabel = "تم تفعيل"
 		}
+		label, theLabel := kindLabels(updatedPost.Kind)
 		go func() {
 			_ = h.notification.NotifyUsersWithPermissions(
 				"App\\Notifications\\PostStatusChanged",
-				"تغيير حالة منشور",
-				fmt.Sprintf("%s المنشور: %s", statusLabel, updatedPost.Title),
-				fmt.Sprintf("/%s/posts/%d", database.CountryCode(countryID), updatedPost.ID),
+				"تغيير حالة "+label,
+				fmt.Sprintf("%s %s: %s", statusLabel, theLabel, updatedPost.Title),
+				models.PostPath(database.CountryCode(countryID), updatedPost.Kind, updatedPost.ID),
 				[]string{"manage posts", "manage notifications"},
 				includeIDs...,
 			)
@@ -700,4 +699,13 @@ func (h *Handler) DownloadFileSigned(c *fiber.Ctx) error {
 	c.Set("Content-Disposition", disposition)
 	c.Set("Content-Type", file.MimeType)
 	return c.SendFile(absPath)
+}
+
+// kindLabels returns the words notifications use for a post or a news item,
+// indefinite then definite.
+func kindLabels(kind string) (string, string) {
+	if kind == models.PostKindNews {
+		return "خبر", "الخبر"
+	}
+	return "منشور", "المنشور"
 }

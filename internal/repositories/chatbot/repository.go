@@ -248,7 +248,7 @@ func (r *repository) SearchContent(countryID database.CountryID, query string, l
 	if len(results) < collectCap {
 		var posts []models.Post
 		postDB := db.Model(&models.Post{}).
-			Select("id,title,meta_description,keywords,country,views,created_at").
+			Select("id,kind,title,meta_description,keywords,country,views,created_at").
 			Where("is_active = ?", true).
 			Where("country = ? OR country = '' OR country IS NULL", string(cc))
 		postDB = applySmartMatch(postDB, []string{"title", "meta_description", "keywords", "content"}, expandedTerms, true)
@@ -258,7 +258,7 @@ func (r *repository) SearchContent(countryID database.CountryID, query string, l
 				if p.MetaDescription != nil {
 					desc = *p.MetaDescription
 				}
-				appendResult(ContentResult{ID: p.ID, Title: p.Title, Type: "post", Description: desc, URL: "/" + cc + "/posts/" + uintToString(p.ID)})
+				appendResult(ContentResult{ID: p.ID, Title: p.Title, Type: "post", Description: desc, URL: models.PostPath(cc, p.Kind, p.ID)})
 			}
 		}
 	}

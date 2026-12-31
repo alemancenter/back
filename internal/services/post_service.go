@@ -205,7 +205,8 @@ func (s *postService) Create(countryID database.CountryID, countryCode string, u
 		post.Kind = models.PostKindNews
 	}
 
-	if req.CategoryID > 0 {
+	// News has no sections.
+	if req.CategoryID > 0 && post.Kind != models.PostKindNews {
 		post.CategoryID = &req.CategoryID
 	}
 	if sanitized := sanitizedOptionalText(req.Alt); sanitized != nil {
@@ -267,12 +268,12 @@ func (s *postService) Update(countryID database.CountryID, id uint64, req *Updat
 		return nil, contentquality.ContentQualitySignal{}, ErrForbidden
 	}
 
-	if req.CategoryID != nil {
-		if *req.CategoryID > 0 {
-			post.CategoryID = req.CategoryID
-		} else if post.Kind == models.PostKindNews {
-			post.CategoryID = nil
-		}
+	if post.Kind == models.PostKindNews {
+		// News has no sections; saving also clears one set by an older version.
+		post.CategoryID = nil
+		post.Category = nil
+	} else if req.CategoryID != nil && *req.CategoryID > 0 {
+		post.CategoryID = req.CategoryID
 	}
 	if req.Title != "" {
 		title := sanitizePostPlainText(req.Title)

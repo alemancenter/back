@@ -19,6 +19,7 @@ type SitemapRepository interface {
 	GetActivePosts(dbCode string) ([]struct {
 		ID        uint      `gorm:"column:id"`
 		Slug      string    `gorm:"column:slug"`
+		Kind      string    `gorm:"column:kind"`
 		UpdatedAt time.Time `gorm:"column:updated_at"`
 	}, error)
 	GetCorruptedContentIDs(dbCode, contentType string) (map[uint]struct{}, error)
@@ -94,22 +95,23 @@ func (r *sitemapRepository) GetActiveArticles(dbCode string) ([]struct {
 func (r *sitemapRepository) GetActivePosts(dbCode string) ([]struct {
 	ID        uint      `gorm:"column:id"`
 	Slug      string    `gorm:"column:slug"`
+	Kind      string    `gorm:"column:kind"`
 	UpdatedAt time.Time `gorm:"column:updated_at"`
 }, error) {
 	db := database.GetManager().GetByCode(dbCode)
 	var rows []struct {
 		ID        uint      `gorm:"column:id"`
 		Slug      string    `gorm:"column:slug"`
+		Kind      string    `gorm:"column:kind"`
 		UpdatedAt time.Time `gorm:"column:updated_at"`
 	}
-	if err := db.Raw(`SELECT p.id, p.slug, p.updated_at FROM posts p
+	if err := db.Raw(`SELECT p.id, p.slug, p.kind, p.updated_at FROM posts p
 		LEFT JOIN seo_metadata sm ON sm.content_type = 'post' AND sm.content_id = p.id
 		WHERE p.is_active = 1 AND (sm.id IS NULL OR sm.robots_index = 1)`).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
 }
-
 
 // GetCorruptedContentIDs returns published content whose current source still
 // contains an unresolved replacement artifact. The SQL only prefilters rows

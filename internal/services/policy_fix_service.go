@@ -626,30 +626,30 @@ func (s *contentDraftService) findRelatedLink(countryID database.CountryID, excl
 	maxSimilarity := contentquality.DefaultSimilarityOptions().TemplateThreshold
 
 	type scored struct {
-		contentType, title string
-		id                 uint64
-		score              float64
+		contentType, kind, title string
+		id                       uint64
+		score                    float64
 	}
 	var best scored
 
-	consider := func(contentType string, id uint64, title, candidateContent string) {
+	consider := func(contentType, kind string, id uint64, title, candidateContent string) {
 		score := contentquality.JaccardSimilarity(plain, contentquality.NormalizeForSimilarity(candidateContent), 5)
 		if score < relatedLinkMinSimilarity || score >= maxSimilarity {
 			return
 		}
 		if score > best.score {
-			best = scored{contentType: contentType, id: id, title: title, score: score}
+			best = scored{contentType: contentType, kind: kind, id: id, title: title, score: score}
 		}
 	}
 
 	if rows, err := s.articleRepo.ListContentForDuplicateCheck(countryID, excludeArticleID); err == nil {
 		for _, row := range rows {
-			consider("article", row.ID, row.Title, row.Content)
+			consider("article", "", row.ID, row.Title, row.Content)
 		}
 	}
 	if rows, err := s.postRepo.ListContentForDuplicateCheck(countryID, excludePostID); err == nil {
 		for _, row := range rows {
-			consider("post", row.ID, row.Title, row.Content)
+			consider("post", row.Kind, row.ID, row.Title, row.Content)
 		}
 	}
 
@@ -657,7 +657,7 @@ func (s *contentDraftService) findRelatedLink(countryID database.CountryID, excl
 		return relatedLinkCandidate{}, false
 	}
 	countryCode := string(database.CountryCode(countryID))
-	url := fmt.Sprintf("/%s/posts/%d", countryCode, best.id)
+	url := models.PostPath(countryCode, best.kind, uint(best.id))
 	if best.contentType == "article" {
 		url = fmt.Sprintf("/%s/lesson/articles/%d", countryCode, best.id)
 	}

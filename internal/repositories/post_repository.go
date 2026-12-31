@@ -141,7 +141,7 @@ func (r *postRepository) GetFileByID(countryID database.CountryID, id uint64) (*
 // ArticleRepository.ListContentForDuplicateCheck for the matching article-side query.
 func (r *postRepository) ListContentForDuplicateCheck(countryID database.CountryID, excludeID uint64) ([]ContentCorpusRow, error) {
 	var rows []ContentCorpusRow
-	db := r.getDB(countryID).Model(&models.Post{}).Select("id, title, content").Where("CHAR_LENGTH(content) > 150")
+	db := r.getDB(countryID).Model(&models.Post{}).Select("id, kind, title, content").Where("CHAR_LENGTH(content) > 150")
 	if excludeID > 0 {
 		db = db.Where("id <> ?", excludeID)
 	}

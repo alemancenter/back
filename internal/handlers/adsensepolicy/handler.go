@@ -36,6 +36,7 @@ func New() *Handler {
 
 type contentRow struct {
 	ID              uint      `gorm:"column:id"`
+	Kind            string    `gorm:"column:kind"` // posts only: post or news
 	Title           string    `gorm:"column:title"`
 	Content         string    `gorm:"column:content"`
 	MetaDescription string    `gorm:"column:meta_description"`
@@ -219,7 +220,7 @@ func loadDocuments(ctx context.Context, countryID database.CountryID, countryCod
 
 	var postRows []contentRow
 	if err := db.Raw(`
-		SELECT p.id, p.title, p.content, COALESCE(p.meta_description, '') AS meta_description,
+		SELECT p.id, p.kind, p.title, p.content, COALESCE(p.meta_description, '') AS meta_description,
 			p.is_active AS published, p.updated_at,
 			(SELECT COUNT(*) FROM files f WHERE f.post_id = p.id) AS files_count
 		FROM posts p
@@ -232,8 +233,8 @@ func loadDocuments(ctx context.Context, countryID database.CountryID, countryCod
 		members[key] = Member{
 			Key: key, ID: row.ID, Type: "post", Title: row.Title, Published: row.Published,
 			UpdatedAt: row.UpdatedAt, WordCount: contentquality.SimilarityWordCount(row.Content),
-			PublicURL: fmt.Sprintf("/%s/posts/%d", countryCode, row.ID),
-			EditURL:   fmt.Sprintf("/dashboard/posts/%d/edit", row.ID),
+			PublicURL: models.PostPath(string(countryCode), row.Kind, row.ID),
+			EditURL:   models.PostEditPath(row.Kind, row.ID),
 		}
 		documents = append(documents, contentquality.SimilarityDocument{Key: key, Title: row.Title, Content: row.Content})
 	}

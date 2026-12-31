@@ -17,6 +17,7 @@ import (
 type SEOContent struct {
 	ContentType     string     `json:"content_type"`
 	ContentID       uint       `json:"content_id"`
+	Kind            string     `json:"kind,omitempty"` // posts only: post or news
 	Title           string     `json:"title"`
 	Content         string     `json:"content,omitempty"`
 	Description     string     `json:"description"`
@@ -127,7 +128,7 @@ func (r *seoRepository) GetContent(ctx context.Context, countryID database.Count
 		}
 	case models.SEOContentTypePost:
 		err := db.Table("posts p").
-			Select("'post' content_type, p.id content_id, p.title, p.content, COALESCE(p.meta_description, '') description, COALESCE(p.keywords, '') keywords, COALESCE(p.image, '') image_url, p.author_id, p.is_active published, p.created_at published_at, p.updated_at").
+			Select("'post' content_type, p.id content_id, p.kind, p.title, p.content, COALESCE(p.meta_description, '') description, COALESCE(p.keywords, '') keywords, COALESCE(p.image, '') image_url, p.author_id, p.is_active published, p.created_at published_at, p.updated_at").
 			Where("p.id = ?", id).Scan(&row).Error
 		if err != nil {
 			return nil, err
@@ -202,7 +203,7 @@ func (r *seoRepository) listOneContentType(db *gorm.DB, contentType, search stri
 	if err := base.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	err := base.Select("'post' content_type, p.id content_id, p.title, '' content, COALESCE(p.meta_description, '') description, COALESCE(p.keywords, '') keywords, COALESCE(p.image, '') image_url, p.author_id, p.is_active published, p.created_at published_at, p.updated_at, sm.id seo_metadata_id, COALESCE(sm.score, 0) seo_score, sm.robots_index, COALESCE(sm.focus_keyword, '') focus_keyword, COALESCE(sm.meta_description, '') seo_meta_description").
+	err := base.Select("'post' content_type, p.id content_id, p.kind, p.title, '' content, COALESCE(p.meta_description, '') description, COALESCE(p.keywords, '') keywords, COALESCE(p.image, '') image_url, p.author_id, p.is_active published, p.created_at published_at, p.updated_at, sm.id seo_metadata_id, COALESCE(sm.score, 0) seo_score, sm.robots_index, COALESCE(sm.focus_keyword, '') focus_keyword, COALESCE(sm.meta_description, '') seo_meta_description").
 		Joins("LEFT JOIN seo_metadata sm ON sm.content_type = 'post' AND sm.content_id = p.id").Order("p.updated_at DESC").Limit(limit).Offset(offset).Scan(&rows).Error
 	return rows, total, err
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/imanjo/fiber-api/internal/config"
+	"github.com/imanjo/fiber-api/internal/models"
 	"github.com/imanjo/fiber-api/internal/repositories"
 	"github.com/imanjo/fiber-api/pkg/logger"
 	"go.uber.org/zap"
@@ -258,7 +259,7 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 				continue
 			}
 			set.URLs = append(set.URLs, urlEntry{
-				Loc:        fmt.Sprintf("%s/%s/posts/%d", base, cc, r.ID),
+				Loc:        base + models.PostPath(cc, r.Kind, r.ID),
 				LastMod:    r.UpdatedAt.UTC().Format(time.RFC3339),
 				ChangeFreq: "weekly",
 				Priority:   "0.7",
@@ -332,7 +333,7 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 			errs[3] = err
 			return
 		}
-		allowed, err := s.indexableContentIDs(dbCode)
+		allowed, err := s.indexableContentPaths(dbCode, cc)
 		if err != nil {
 			errs[3] = err
 			return
@@ -341,12 +342,12 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 		order := make([]string, 0)
 		for _, row := range rows {
 			key := fmt.Sprintf("%s:%d", row.ContentType, row.ContentID)
-			if !allowed[key] {
+			if allowed[key] == "" {
 				continue
 			}
 			entry := grouped[key]
 			if entry == nil {
-				entry = &imageSitemapEntry{Loc: base + seoSitemapContentPath(cc, row.ContentType, row.ContentID)}
+				entry = &imageSitemapEntry{Loc: base + allowed[key]}
 				grouped[key] = entry
 				order = append(order, key)
 			}
@@ -376,7 +377,7 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 			errs[4] = err
 			return
 		}
-		allowed, err := s.indexableContentIDs(dbCode)
+		allowed, err := s.indexableContentPaths(dbCode, cc)
 		if err != nil {
 			errs[4] = err
 			return
@@ -391,12 +392,12 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 				continue
 			}
 			key := fmt.Sprintf("%s:%d", row.ContentType, row.ContentID)
-			if !allowed[key] {
+			if allowed[key] == "" {
 				continue
 			}
 			entry := grouped[key]
 			if entry == nil {
-				entry = &videoSitemapEntry{Loc: base + seoSitemapContentPath(cc, row.ContentType, row.ContentID)}
+				entry = &videoSitemapEntry{Loc: base + allowed[key]}
 				grouped[key] = entry
 				order = append(order, key)
 			}
@@ -429,18 +430,18 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 			errs[5] = err
 			return
 		}
-		allowed, err := s.indexableContentIDs(dbCode)
+		allowed, err := s.indexableContentPaths(dbCode, cc)
 		if err != nil {
 			errs[5] = err
 			return
 		}
 		set := newsURLSet{Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9", XmlnsNews: "http://www.google.com/schemas/sitemap-news/0.9"}
 		for _, row := range rows {
-			if !allowed[fmt.Sprintf("post:%d", row.ID)] {
+			if allowed[fmt.Sprintf("post:%d", row.ID)] == "" {
 				continue
 			}
 			set.URLs = append(set.URLs, newsSitemapEntry{
-				Loc:  fmt.Sprintf("%s/%s/posts/%d", base, cc, row.ID),
+				Loc:  base + models.PostPath(cc, models.PostKindNews, row.ID),
 				News: newsSitemapItem{Publication: newsPublication{Name: "موقع الإيمان", Language: "ar"}, PublicationDate: row.PublishedAt.UTC().Format(time.RFC3339), Title: row.Title},
 			})
 		}
@@ -479,8 +480,10 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 	return actualErrors
 }
 
-func (s *sitemapService) indexableContentIDs(dbCode string) (map[string]bool, error) {
-	allowed := make(map[string]bool)
+// indexableContentPaths maps "article:ID" and "post:ID" to the public address of
+// everything that may be listed in a sitemap.
+func (s *sitemapService) indexableContentPaths(dbCode, country string) (map[string]string, error) {
+	allowed := make(map[string]string)
 	for _, contentType := range []string{"article", "post"} {
 		corrupted, err := s.repo.GetCorruptedContentIDs(dbCode, contentType)
 		if err != nil {
@@ -493,7 +496,7 @@ func (s *sitemapService) indexableContentIDs(dbCode string) (map[string]bool, er
 			}
 			for _, row := range rows {
 				if _, blocked := corrupted[row.ID]; !blocked {
-					allowed[fmt.Sprintf("article:%d", row.ID)] = true
+					allowed[fmt.Sprintf("article:%d", row.ID)] = fmt.Sprintf("/%s/lesson/articles/%d", country, row.ID)
 				}
 			}
 		} else {
@@ -503,19 +506,12 @@ func (s *sitemapService) indexableContentIDs(dbCode string) (map[string]bool, er
 			}
 			for _, row := range rows {
 				if _, blocked := corrupted[row.ID]; !blocked {
-					allowed[fmt.Sprintf("post:%d", row.ID)] = true
+					allowed[fmt.Sprintf("post:%d", row.ID)] = models.PostPath(country, row.Kind, row.ID)
 				}
 			}
 		}
 	}
 	return allowed, nil
-}
-
-func seoSitemapContentPath(country, contentType string, id uint) string {
-	if contentType == "article" {
-		return fmt.Sprintf("/%s/lesson/articles/%d", country, id)
-	}
-	return fmt.Sprintf("/%s/posts/%d", country, id)
 }
 
 func sitemapImageURL(base, path string) string {

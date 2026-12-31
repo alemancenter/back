@@ -35,7 +35,7 @@ var (
 	ErrSEOAuditRunning       = errors.New("SEO audit already running")
 	ErrSEOConflict           = errors.New("SEO record conflict")
 	seoSensitiveQueryKey     = regexp.MustCompile(`(?i)(token|password|passwd|secret|email|session|auth|key|code)`)
-	seoContentLinkPath       = regexp.MustCompile(`^/(jo|sa|eg|ps)/(lesson/articles|posts)/([0-9]+)/?$`)
+	seoContentLinkPath       = regexp.MustCompile(`^/(jo|sa|eg|ps)/(lesson/articles|posts|news)/([0-9]+)/?$`)
 )
 
 type SEOMetadataInput struct {
@@ -273,7 +273,7 @@ func resolveSEOFields(countryID database.CountryID, contentType string, contentI
 	canonical := strings.TrimSpace(metadata.CanonicalURL)
 	if canonical == "" {
 		if base := strings.TrimRight(firstSEOValue(settings["canonical_url"], settings["site_url"]), "/"); base != "" {
-			canonical = base + seoContentPath(database.CountryCode(countryID), contentType, contentID)
+			canonical = base + seoContentPath(database.CountryCode(countryID), contentType, content.Kind, contentID)
 		}
 	}
 	// site_logo is deliberately not a fallback: it is a brand mark, not a per-page
@@ -343,7 +343,7 @@ func (s *seoService) SaveMetadata(ctx context.Context, countryID database.Countr
 		s.sitemap.ScheduleGenerate(database.CountryCode(countryID))
 	}
 	if content.Published {
-		go s.submitIndexNowBackground(countryID, contentType, contentID)
+		go s.submitIndexNowBackground(countryID, seoContentPath(database.CountryCode(countryID), contentType, content.Kind, contentID))
 	}
 	return item, nil
 }
@@ -523,7 +523,7 @@ func (s *seoService) RestoreRevision(ctx context.Context, countryID database.Cou
 		s.sitemap.ScheduleGenerate(database.CountryCode(countryID))
 	}
 	if content.Published {
-		go s.submitIndexNowBackground(countryID, contentType, contentID)
+		go s.submitIndexNowBackground(countryID, seoContentPath(database.CountryCode(countryID), contentType, content.Kind, contentID))
 	}
 	return &snapshot, nil
 }
@@ -844,7 +844,7 @@ func (s *seoService) LinkSuggestions(ctx context.Context, countryID database.Cou
 		if candidate.ContentType == contentType && candidate.ContentID == contentID || !candidate.Published {
 			continue
 		}
-		path := seoContentPath(database.CountryCode(countryID), candidate.ContentType, candidate.ContentID)
+		path := seoContentPath(database.CountryCode(countryID), candidate.ContentType, candidate.Kind, candidate.ContentID)
 		if existing[path] {
 			continue
 		}
@@ -948,7 +948,7 @@ func (s *seoService) runAudit(countryID database.CountryID, runID uint) {
 		// without a SEO re-save still surfaces here.
 		fields := resolveSEOFields(countryID, summary.ContentType, summary.ContentID, content, metadata, settings)
 		analysis := AnalyzeSEO(seoAnalysisInput(content, metadata, fields))
-		urlPath := seoContentPath(database.CountryCode(countryID), summary.ContentType, summary.ContentID)
+		urlPath := seoContentPath(database.CountryCode(countryID), summary.ContentType, content.Kind, summary.ContentID)
 		for _, check := range analysis.Checks {
 			if check.Status == "good" {
 				continue
@@ -1174,10 +1174,10 @@ func (s *seoService) SubmitIndexNow(ctx context.Context, countryID database.Coun
 	return rows, nil
 }
 
-func (s *seoService) submitIndexNowBackground(countryID database.CountryID, contentType string, contentID uint) {
+func (s *seoService) submitIndexNowBackground(countryID database.CountryID, path string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, _ = s.SubmitIndexNow(ctx, countryID, []string{seoContentPath(database.CountryCode(countryID), contentType, contentID)})
+	_, _ = s.SubmitIndexNow(ctx, countryID, []string{path})
 }
 
 func buildSEORobots(item *models.SEOMetadata) string {
@@ -1292,11 +1292,11 @@ func parseSEOContentLink(rawHref, localHost string) (seoContentLinkTarget, bool)
 	return seoContentLinkTarget{CountryCode: parts[1], ContentType: contentType, ContentID: uint(id), Path: parsed.Path}, true
 }
 
-func seoContentPath(country, contentType string, id uint) string {
+func seoContentPath(country, contentType, kind string, id uint) string {
 	if contentType == models.SEOContentTypeArticle {
 		return fmt.Sprintf("/%s/lesson/articles/%d", country, id)
 	}
-	return fmt.Sprintf("/%s/posts/%d", country, id)
+	return models.PostPath(country, kind, id)
 }
 func firstSEOValue(values ...string) string {
 	for _, value := range values {

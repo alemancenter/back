@@ -1,16 +1,33 @@
 package models
 
 import (
+	"fmt"
 	"time"
 )
 
-// The kinds of posts. News has its own pages in the site, the dashboard and the
-// mobile app, and shares everything else with posts: images, attachments, SEO
-// and the sitemap.
+// The kinds of posts. News has its own list, its own public address and no
+// sections; it shares the table, images, attachments and SEO with posts.
 const (
 	PostKindPost = "post"
 	PostKindNews = "news"
 )
+
+// PostPath is the public address of a post or a news item. The website redirects
+// an item opened at the other kind's address.
+func PostPath(country, kind string, id uint) string {
+	if kind == PostKindNews {
+		return fmt.Sprintf("/%s/news/%d", country, id)
+	}
+	return fmt.Sprintf("/%s/posts/%d", country, id)
+}
+
+// PostEditPath is the dashboard address for editing a post or a news item.
+func PostEditPath(kind string, id uint) string {
+	if kind == PostKindNews {
+		return fmt.Sprintf("/dashboard/news/%d/edit", id)
+	}
+	return fmt.Sprintf("/dashboard/posts/%d/edit", id)
+}
 
 // Post represents a post in a section, or an educational news item
 type Post struct {

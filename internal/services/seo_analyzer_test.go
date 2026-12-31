@@ -99,6 +99,10 @@ func TestParseSEOContentLink(t *testing.T) {
 	if _, ok := parseSEOContentLink("https://example.com/sa/lesson/articles/42", "imanjo.com"); ok {
 		t.Fatal("external links must not be treated as internal content targets")
 	}
+	news, ok := parseSEOContentLink("/jo/news/7", "imanjo.com")
+	if !ok || news.ContentType != "post" || news.ContentID != 7 {
+		t.Fatalf("a news link must be checked like a post link: %#v, ok=%v", news, ok)
+	}
 	if _, ok := parseSEOContentLink("/jo/posts/not-a-number", "imanjo.com"); ok {
 		t.Fatal("malformed content IDs must be ignored")
 	}

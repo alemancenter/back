@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/imanjo/fiber-api/internal/database"
+	"github.com/imanjo/fiber-api/internal/models"
 )
 
 // HumanReviewItem is one AI policy fix awaiting a human decision. Original* fields are
@@ -142,8 +143,8 @@ func (s *humanReviewService) loadOriginal(countryID database.CountryID, contentT
 		}
 		return &originalContent{
 			Title: post.Title, ContentHTML: post.Content, MetaDescription: meta,
-			PublicURL: fmt.Sprintf("/%s/posts/%d", countryCode, id),
-			EditURL:   fmt.Sprintf("/dashboard/posts/%d/edit", id),
+			PublicURL: models.PostPath(string(countryCode), post.Kind, uint(id)),
+			EditURL:   models.PostEditPath(post.Kind, uint(id)),
 		}, nil
 	default:
 		return nil, fmt.Errorf("نوع المحتوى غير صحيح")

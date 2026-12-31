@@ -435,6 +435,13 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 			errs[5] = err
 			return
 		}
+		// Google News expects the name the site itself shows to visitors.
+		siteName, err := s.repo.GetSiteName(dbCode)
+		if err != nil {
+			errs[5] = err
+			return
+		}
+		publication := newsPublication{Name: firstSEOValue(siteName, "موقع الإيمان التعليمي"), Language: "ar"}
 		set := newsURLSet{Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9", XmlnsNews: "http://www.google.com/schemas/sitemap-news/0.9"}
 		for _, row := range rows {
 			if allowed[fmt.Sprintf("post:%d", row.ID)] == "" {
@@ -442,7 +449,7 @@ func (s *sitemapService) GenerateAll(dbCode string) []error {
 			}
 			set.URLs = append(set.URLs, newsSitemapEntry{
 				Loc:  base + models.PostPath(cc, models.PostKindNews, row.ID),
-				News: newsSitemapItem{Publication: newsPublication{Name: "موقع الإيمان", Language: "ar"}, PublicationDate: row.PublishedAt.UTC().Format(time.RFC3339), Title: row.Title},
+				News: newsSitemapItem{Publication: publication, PublicationDate: row.PublishedAt.UTC().Format(time.RFC3339), Title: row.Title},
 			})
 		}
 		errs[5] = s.writeXML(s.sitemapFilename("news", dbCode), set)

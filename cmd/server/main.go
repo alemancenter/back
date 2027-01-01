@@ -105,6 +105,10 @@ func main() {
 			logger.Info("added durable users.auth_version column")
 		}
 
+		if err := primaryDB.AutoMigrate(&models.MobileSession{}, &models.CommentReport{}, &models.UserBlock{}); err != nil {
+			logger.Fatal("mobile app migration failed", zap.Error(err))
+		}
+
 		// Auto-migrate: add any missing columns (safe — never drops existing data)
 		migrateTargets := []interface{}{
 			&models.ChatSession{}, &models.ChatMessage{}, &models.ChatKnowledgeBase{}, &models.ChatFeedback{}, &models.ChatAIUsage{},

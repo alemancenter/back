@@ -67,6 +67,9 @@ func Setup(app *fiber.App) *Handlers {
 	app.Get("/api/health", internalEndpointGuard, deps.Health.Health)
 	app.Get("/metrics", internalEndpointGuard, middleware.PrometheusMetrics)
 
+	// The phone app has its own surface and must be matched before the guarded one.
+	registerMobileRoutes(app, deps)
+
 	// Base API group with frontend guard and IP guard
 	api := app.Group("/api",
 		middleware.IPGuard(),

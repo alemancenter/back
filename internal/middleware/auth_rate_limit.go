@@ -105,6 +105,10 @@ func applyRedisRateLimit(c *fiber.Ctx, key string, maxAllowed int, window time.D
 func AuthRateLimit() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		path := c.Path()
+		// The app's own limits fit phones that share a carrier address.
+		if strings.HasPrefix(path, "/api/mobile/") {
+			return c.Next()
+		}
 		rule, matched := matchAuthLimitRule(path)
 		if !matched {
 			return c.Next()

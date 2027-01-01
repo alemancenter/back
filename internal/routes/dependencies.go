@@ -207,7 +207,7 @@ func NewDependencies() *Handlers {
 	return &Handlers{
 		Mobile:              mobile.New(authSvc, userRepo, jwtSvc, mailSvc, settingSvc, fileSvc, teacherSubSvc),
 		Dashboard:           dashboard.New(dashboardSvc),
-		Auth:                auth.New(authSvc, settingSvc),
+		Auth:                auth.New(authSvc, settingSvc, fileSvc),
 		Articles:            articles.New(articleSvc, notificationSvc),
 		Posts:               posts.NewWithFileService(postSvc, notificationSvc, fileSvc),
 		Users:               users.New(userSvc, notificationSvc),

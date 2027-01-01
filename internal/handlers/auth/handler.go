@@ -13,6 +13,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/imanjo/fiber-api/internal/config"
 	"github.com/imanjo/fiber-api/internal/database"
+	"github.com/imanjo/fiber-api/internal/handlers/mobile"
 	"github.com/imanjo/fiber-api/internal/models"
 	"github.com/imanjo/fiber-api/internal/repositories"
 	"github.com/imanjo/fiber-api/internal/services"
@@ -64,14 +65,16 @@ type ResetPasswordRequest struct {
 type Handler struct {
 	svc         services.AuthService
 	settingsSvc services.SettingService
+	files       *services.FileService
 	cfg         *config.Config
 }
 
 // New creates a new auth Handler
-func New(svc services.AuthService, settingsSvc services.SettingService) *Handler {
+func New(svc services.AuthService, settingsSvc services.SettingService, files *services.FileService) *Handler {
 	return &Handler{
 		svc:         svc,
 		settingsSvc: settingsSvc,
+		files:       files,
 		cfg:         config.Get(),
 	}
 }
@@ -716,7 +719,7 @@ func (h *Handler) DeleteAccount(c *fiber.Ctx) error {
 		return utils.BadRequest(c, "بيانات غير صحيحة")
 	}
 
-	err := h.svc.DeleteAccount(user, req.Password)
+	err := h.svc.DeleteAccount(user, req.Password, func(u *models.User) error { return mobile.EraseMember(u, h.files) })
 	if err != nil {
 		if err == services.ErrInvalidCredentials {
 			return utils.Unauthorized(c, err.Error())

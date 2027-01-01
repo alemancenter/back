@@ -198,7 +198,7 @@ type AuthService interface {
 	ResendVerification(user *models.User) error
 	CheckEmailPreflight(email string) (*EmailPreflightResult, error)
 	ChangeUnverifiedEmail(user *models.User, email string) (*models.User, bool, error)
-	DeleteAccount(user *models.User, password string) error
+	DeleteAccount(user *models.User, password string, erase func(*models.User) error) error
 	GetGoogleOAuthConfig() *oauth2.Config
 	LoginOrRegisterGoogleUser(info *GoogleUserInfo, allowRegister bool) (*models.User, string, error)
 	GetFacebookOAuthConfig() *oauth2.Config
@@ -993,7 +993,9 @@ func (s *authService) ChangeUnverifiedEmail(user *models.User, email string) (*m
 	return updated, verificationSent, nil
 }
 
-func (s *authService) DeleteAccount(user *models.User, password string) error {
+// DeleteAccount checks the password and hands the account to erase, which
+// removes it together with everything that belongs to it.
+func (s *authService) DeleteAccount(user *models.User, password string, erase func(*models.User) error) error {
 	storedUser, err := s.repo.FindByID(uint64(user.ID))
 	if err != nil {
 		return MapError(err)
@@ -1003,7 +1005,7 @@ func (s *authService) DeleteAccount(user *models.User, password string) error {
 		return ErrInvalidCredentials
 	}
 
-	return s.repo.Delete(storedUser)
+	return erase(storedUser)
 }
 
 func (s *authService) GetGoogleOAuthConfig() *oauth2.Config {

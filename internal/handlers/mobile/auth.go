@@ -430,6 +430,26 @@ func (h *Handler) DeleteAccount(c *fiber.Ctx) error {
 	return utils.Success(c, "حُذف حسابك وبياناته", nil)
 }
 
+// eraseContributions removes a member's comments and reactions from one country
+// database. Not every country database has both tables.
+func eraseContributions(tx *gorm.DB, userID uint) error {
+	hasComments := tx.Migrator().HasTable(&models.Comment{})
+	if tx.Migrator().HasTable(&models.Reaction{}) {
+		q := tx.Where("user_id = ?", userID)
+		if hasComments {
+			own := tx.Model(&models.Comment{}).Select("id").Where("user_id = ?", userID)
+			q = tx.Where("user_id = ? OR comment_id IN (?)", userID, own)
+		}
+		if err := q.Delete(&models.Reaction{}).Error; err != nil {
+			return err
+		}
+	}
+	if !hasComments {
+		return nil
+	}
+	return tx.Where("user_id = ?", userID).Delete(&models.Comment{}).Error
+}
+
 // eraseMember removes the member's content in every country first and the account
 // last, so a failure in between leaves an account that can be deleted again.
 // Paid orders stay for the accounts, without the payer's name and phone.
@@ -439,13 +459,7 @@ func eraseMember(user *models.User) error {
 		if db.Error != nil {
 			return fmt.Errorf("country %s unavailable", database.CountryCode(id))
 		}
-		err := db.Transaction(func(tx *gorm.DB) error {
-			own := tx.Model(&models.Comment{}).Select("id").Where("user_id = ?", user.ID)
-			if err := tx.Where("user_id = ? OR comment_id IN (?)", user.ID, own).Delete(&models.Reaction{}).Error; err != nil {
-				return err
-			}
-			return tx.Where("user_id = ?", user.ID).Delete(&models.Comment{}).Error
-		})
+		err := db.Transaction(func(tx *gorm.DB) error { return eraseContributions(tx, user.ID) })
 		if err != nil {
 			return err
 		}

@@ -25,6 +25,7 @@ import (
 	"github.com/imanjo/fiber-api/internal/handlers/humanreview"
 	"github.com/imanjo/fiber-api/internal/handlers/keywords"
 	"github.com/imanjo/fiber-api/internal/handlers/messages"
+	"github.com/imanjo/fiber-api/internal/handlers/mobile"
 	"github.com/imanjo/fiber-api/internal/handlers/notifications"
 	"github.com/imanjo/fiber-api/internal/handlers/posts"
 	redisHandler "github.com/imanjo/fiber-api/internal/handlers/redis"
@@ -46,6 +47,7 @@ import (
 )
 
 type Handlers struct {
+	Mobile              *mobile.Handler
 	Dashboard           *dashboard.Handler
 	Auth                *auth.Handler
 	Articles            *articles.Handler
@@ -203,6 +205,7 @@ func NewDependencies() *Handlers {
 	bounceReader := services.NewBounceIMAPReader(services.NewBounceProcessorService())
 
 	return &Handlers{
+		Mobile:              mobile.New(authSvc, userRepo, jwtSvc, mailSvc, settingSvc, fileSvc, teacherSubSvc),
 		Dashboard:           dashboard.New(dashboardSvc),
 		Auth:                auth.New(authSvc, settingSvc),
 		Articles:            articles.New(articleSvc, notificationSvc),

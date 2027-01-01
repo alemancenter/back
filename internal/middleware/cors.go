@@ -55,6 +55,9 @@ func CORS() fiber.Handler {
 			"X-Country-Code",
 			"X-App-Locale",
 			"X-CSRF-Token",
+			"X-Installation-Id",
+			"X-App-Version",
+			"X-App-Platform",
 			"Cache-Control",
 		}, ","),
 		ExposeHeaders: strings.Join([]string{

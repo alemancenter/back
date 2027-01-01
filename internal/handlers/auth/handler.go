@@ -819,6 +819,17 @@ func (h *Handler) GoogleCallback(c *fiber.Ctx) error {
 		return c.Redirect(callbackBase + "?error=invalid_state")
 	}
 
+	if challenge, back, isApp := h.parseAppRedirect(redirectTo); isApp {
+		return h.finishAppLogin(c, challenge, back, func() (*models.User, error) {
+			_, info, err := h.exchangeGoogleCode(c.Query("code"))
+			if err != nil {
+				return nil, err
+			}
+			user, _, err := h.svc.LoginOrRegisterGoogleUser(info, h.registrationAllowed(c))
+			return user, err
+		})
+	}
+
 	code := c.Query("code")
 	if code == "" {
 		return c.Redirect(callbackBase + "?error=missing_code")
@@ -873,6 +884,17 @@ func (h *Handler) FacebookCallback(c *fiber.Ctx) error {
 	redirectTo, stateOK := h.verifyOAuthState(c)
 	if !stateOK {
 		return c.Redirect(callbackBase + "?error=invalid_state")
+	}
+
+	if challenge, back, isApp := h.parseAppRedirect(redirectTo); isApp {
+		return h.finishAppLogin(c, challenge, back, func() (*models.User, error) {
+			info, err := h.exchangeFacebookCode(c.Query("code"))
+			if err != nil {
+				return nil, err
+			}
+			user, _, err := h.svc.LoginOrRegisterFacebookUser(info, h.registrationAllowed(c))
+			return user, err
+		})
 	}
 
 	code := c.Query("code")

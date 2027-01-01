@@ -74,3 +74,44 @@ func TestEraseContributionsWithMissingTables(t *testing.T) {
 		})
 	}
 }
+
+func TestEraseAccountLeavesNothingOfTheMember(t *testing.T) {
+	dsn := os.Getenv("TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("TEST_MYSQL_DSN not set")
+	}
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	perMember := []string{"teacher_premium_downloads", "teacher_notifications", "teacher_expiry_notifications", "teacher_ai_generations", "email_verification_reminders"}
+	for _, table := range append([]string{"users", "subscription_orders"}, perMember...) {
+		if err := db.Exec("DROP TABLE IF EXISTS " + table).Error; err != nil {
+			t.Fatal(err)
+		}
+		cols := "id int primary key auto_increment, user_id int, payer_name varchar(50), phone varchar(50), watermark_text text, updated_at datetime, deleted_at datetime"
+		if err := db.Exec("CREATE TABLE " + table + " (" + cols + ")").Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []int{7, 8} {
+			if err := db.Exec("INSERT INTO "+table+" (id, user_id, payer_name, phone, watermark_text) VALUES (?,?,'name','079','name')", id, id).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return eraseAccount(tx, 7) }); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range append([]string{"users"}, perMember...) {
+		var ids []int
+		db.Table(table).Pluck("user_id", &ids)
+		if len(ids) != 1 || ids[0] != 8 {
+			t.Errorf("%s holds rows of %v, want only member 8", table, ids)
+		}
+	}
+	var kept int64
+	db.Table("subscription_orders").Where("user_id = 7 AND payer_name = '' AND phone = ''").Count(&kept)
+	if kept != 1 {
+		t.Error("the paid order must stay without name and phone")
+	}
+}

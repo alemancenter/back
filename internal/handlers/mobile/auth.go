@@ -32,8 +32,10 @@ const (
 )
 
 var (
-	errSession   = errors.New("invalid session")
-	emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+	errSession = errors.New("invalid session")
+	// Plain ASCII only: the database treats é as e and skips invisible characters,
+	// so other spellings of one address would each get their own attempt limit.
+	emailPattern = regexp.MustCompile(`^[!-?A-~]+@[!-?A-~]+\.[!-?A-~]+$`)
 )
 
 func hash(s string) string {
@@ -145,13 +147,18 @@ func (h *Handler) Login(c *fiber.Ctx) error {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
-	if err := c.BodyParser(&req); err != nil || req.Email == "" || req.Password == "" {
+	err := c.BodyParser(&req)
+	req.Email = strings.TrimSpace(req.Email)
+	if err != nil || req.Email == "" || req.Password == "" {
 		return utils.BadRequest(c, "اكتب البريد وكلمة المرور")
+	}
+	if !emailPattern.MatchString(req.Email) {
+		return utils.BadRequest(c, "اكتب بريدًا إلكترونيًا صحيحًا")
 	}
 	if signInLimit(c, "login", req.Email, 5, 10*time.Minute) {
 		return tooMany(c, 10*time.Minute)
 	}
-	user, _, err := h.auth.Login(strings.TrimSpace(req.Email), req.Password, utils.GetClientIP(c), c.Get("User-Agent"), c.Method(), c.Path())
+	user, _, err := h.auth.Login(req.Email, req.Password, utils.GetClientIP(c), c.Get("User-Agent"), c.Method(), c.Path())
 	switch {
 	case errors.Is(err, services.ErrAccountInactive):
 		return utils.UnauthorizedCode(c, "ACCOUNT_INACTIVE", "الحساب غير نشط أو محظور")
@@ -167,13 +174,15 @@ func (h *Handler) ForgotPassword(c *fiber.Ctx) error {
 	var req struct {
 		Email string `json:"email"`
 	}
-	if err := c.BodyParser(&req); err != nil || !emailPattern.MatchString(strings.TrimSpace(req.Email)) {
+	err := c.BodyParser(&req)
+	req.Email = strings.TrimSpace(req.Email)
+	if err != nil || !emailPattern.MatchString(req.Email) {
 		return utils.BadRequest(c, "اكتب بريدًا إلكترونيًا صحيحًا")
 	}
 	if signInLimit(c, "forgot", req.Email, 3, time.Hour) {
 		return tooMany(c, time.Hour)
 	}
-	if err := h.auth.ForgotPassword(strings.TrimSpace(req.Email)); err != nil {
+	if err := h.auth.ForgotPassword(req.Email); err != nil {
 		logger.Warn("mobile password reset not sent", zap.Error(err))
 	}
 	return utils.Success(c, "إن كان البريد مسجلًا لدينا، فستصلك رسالة لإعادة تعيين كلمة المرور", nil)
@@ -306,6 +315,26 @@ func (h *Handler) Rename(c *fiber.Ctx) error {
 	return h.Me(c)
 }
 
+// ResendVerification mails the activation link again.
+func (h *Handler) ResendVerification(c *fiber.Ctx) error {
+	// Not the cached user: the address may have been confirmed a moment ago.
+	u, err := h.users.FindByID(uint64(me(c).ID))
+	if err != nil {
+		return fail(c, err)
+	}
+	switch err := h.auth.ResendVerification(u); {
+	case errors.Is(err, services.ErrAlreadyVerified):
+		return utils.Success(c, "بريدك مفعّل", nil)
+	case errors.Is(err, services.ErrVerificationRateLimited):
+		return tooMany(c, time.Minute)
+	case errors.Is(err, services.ErrEmailNotDeliverable):
+		return utils.BadRequest(c, "لا تصل الرسائل إلى هذا البريد. تواصل معنا لتغييره")
+	case err != nil:
+		return utils.InternalError(c, "تعذر إرسال رسالة التفعيل الآن")
+	}
+	return utils.Success(c, "أرسلنا رسالة التفعيل. تفقد البريد غير المرغوب أيضًا", nil)
+}
+
 // ---- Google and Facebook, through the phone's browser ----
 
 // AppLogin is what a provider sign-in leaves for the app to collect.
@@ -415,17 +444,13 @@ func (h *Handler) DeleteAccount(c *fiber.Ctx) error {
 	if user.IsAdmin() {
 		return utils.Forbidden(c, "حسابات الإدارة تُحذف من لوحة التحكم")
 	}
-	if err := eraseMember(user); err != nil {
+	if err := EraseMember(user, h.files); err != nil {
 		logger.Error("mobile account deletion failed", zap.Uint("user_id", user.ID), zap.Error(err))
 		return utils.InternalError(c, "تعذر حذف الحساب الآن. لم يُحذف حسابك")
 	}
 	_ = database.Redis().Del(context.Background(), deleteKey(user.ID))
-	services.InvalidateUserCache(user.ID)
 	if token := bearer(c); token != "" {
 		_ = h.auth.Logout(token, "", nil)
-	}
-	if user.ProfilePhotoPath != nil && services.IsOwnedProfilePhoto(*user.ProfilePhotoPath) {
-		_ = h.files.Delete(*user.ProfilePhotoPath)
 	}
 	return utils.Success(c, "حُذف حسابك وبياناته", nil)
 }
@@ -450,6 +475,22 @@ func eraseContributions(tx *gorm.DB, userID uint) error {
 	return tx.Where("user_id = ?", userID).Delete(&models.Comment{}).Error
 }
 
+// EraseMember removes an account with its content and files. The site and the app
+// share it, so that the account deletion page is true for both.
+func EraseMember(user *models.User, files *services.FileService) error {
+	if err := eraseMember(user); err != nil {
+		return err
+	}
+	services.InvalidateUserCache(user.ID)
+	if files != nil && user.ProfilePhotoPath != nil && services.IsOwnedProfilePhoto(*user.ProfilePhotoPath) {
+		_ = files.Delete(*user.ProfilePhotoPath)
+	}
+	if err := services.RemoveTeacherWatermarkedFiles(user.ID); err != nil {
+		logger.Error("marked teacher files of a deleted account remain", zap.Uint("user_id", user.ID), zap.Error(err))
+	}
+	return nil
+}
+
 // eraseMember removes the member's content in every country first and the account
 // last, so a failure in between leaves an account that can be deleted again.
 // Paid orders stay for the accounts, without the payer's name and phone.
@@ -464,39 +505,46 @@ func eraseMember(user *models.User) error {
 			return err
 		}
 	}
-	return database.DB().Transaction(func(tx *gorm.DB) error {
-		steps := []struct {
-			model any
-			where string
-		}{
-			{&models.MobileSession{}, "user_id = @id"},
-			{&models.CommentReport{}, "reporter_id = @id"},
-			{&models.UserBlock{}, "user_id = @id OR blocked_id = @id"},
-			{&models.PushToken{}, "user_id = @id"},
-			{&models.TeacherDevice{}, "user_id = @id"},
-			{&models.TeacherLibraryItem{}, "user_id = @id"},
-			{&models.TeacherAIGeneration{}, "user_id = @id"},
-			{&models.TeacherProfile{}, "user_id = @id"},
-			{&models.Notification{}, "notifiable_id = @id"},
-			{&models.Message{}, "sender_id = @id"},
-			{&models.ModelHasRole{}, "model_id = @id"},
-			{&models.ModelHasPermission{}, "model_id = @id"},
+	return database.DB().Transaction(func(tx *gorm.DB) error { return eraseAccount(tx, user.ID) })
+}
+
+// eraseAccount removes the account and what belongs to it from the main database.
+func eraseAccount(tx *gorm.DB, userID uint) error {
+	steps := []struct {
+		model any
+		where string
+	}{
+		{&models.MobileSession{}, "user_id = @id"},
+		{&models.CommentReport{}, "reporter_id = @id"},
+		{&models.UserBlock{}, "user_id = @id OR blocked_id = @id"},
+		{&models.PushToken{}, "user_id = @id"},
+		{&models.TeacherDevice{}, "user_id = @id"},
+		{&models.TeacherLibraryItem{}, "user_id = @id"},
+		{&models.TeacherAIGeneration{}, "user_id = @id"},
+		{&models.TeacherPremiumDownload{}, "user_id = @id"},
+		{&models.TeacherNotification{}, "user_id = @id"},
+		{&models.TeacherExpiryNotification{}, "user_id = @id"},
+		{&models.TeacherProfile{}, "user_id = @id"},
+		{&models.EmailVerificationReminder{}, "user_id = @id"},
+		{&models.Notification{}, "notifiable_id = @id"},
+		{&models.Message{}, "sender_id = @id"},
+		{&models.ModelHasRole{}, "model_id = @id"},
+		{&models.ModelHasPermission{}, "model_id = @id"},
+	}
+	for _, s := range steps {
+		if !tx.Migrator().HasTable(s.model) {
+			continue
 		}
-		for _, s := range steps {
-			if !tx.Migrator().HasTable(s.model) {
-				continue
-			}
-			if err := tx.Where(s.where, map[string]any{"id": user.ID}).Delete(s.model).Error; err != nil {
-				return err
-			}
+		if err := tx.Where(s.where, map[string]any{"id": userID}).Delete(s.model).Error; err != nil {
+			return err
 		}
-		if tx.Migrator().HasTable(&models.SubscriptionOrder{}) {
-			if err := tx.Model(&models.SubscriptionOrder{}).Where("user_id = ?", user.ID).Updates(map[string]any{"payer_name": "", "phone": ""}).Error; err != nil {
-				return err
-			}
+	}
+	if tx.Migrator().HasTable(&models.SubscriptionOrder{}) {
+		if err := tx.Model(&models.SubscriptionOrder{}).Where("user_id = ?", userID).Updates(map[string]any{"payer_name": "", "phone": ""}).Error; err != nil {
+			return err
 		}
-		return tx.Delete(&models.User{}, user.ID).Error
-	})
+	}
+	return tx.Delete(&models.User{}, userID).Error
 }
 
 // ReturnAllowed limits where a provider sign-in may hand its code. Only the

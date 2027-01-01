@@ -45,6 +45,18 @@ func BuildTeacherWatermarkTextForUser(user *models.User, downloadCode string) st
 	)
 }
 
+func teacherWatermarkedDir(userID uint) string {
+	return filepath.Join("storage", "private", "teacher-watermarked", fmt.Sprintf("user-%d", userID))
+}
+
+// RemoveTeacherWatermarkedFiles deletes the copies that carry a member's name.
+func RemoveTeacherWatermarkedFiles(userID uint) error {
+	if userID == 0 {
+		return nil
+	}
+	return os.RemoveAll(teacherWatermarkedDir(userID))
+}
+
 // PrepareTeacherPremiumDownloadFile returns a watermarked PDF path when possible.
 // Non-PDF files remain protected through access checks and download logs, but are sent unchanged.
 func PrepareTeacherPremiumDownloadFile(user *models.User, file *models.TeacherPremiumFile, download *models.TeacherPremiumDownload) (*TeacherWatermarkedFile, error) {
@@ -68,7 +80,7 @@ func PrepareTeacherPremiumDownloadFile(user *models.User, file *models.TeacherPr
 		return result, nil
 	}
 
-	outDir := filepath.Join("storage", "private", "teacher-watermarked", fmt.Sprintf("user-%d", download.UserID), fmt.Sprintf("file-%d", file.ID))
+	outDir := filepath.Join(teacherWatermarkedDir(download.UserID), fmt.Sprintf("file-%d", file.ID))
 	if err := os.MkdirAll(outDir, 0750); err != nil {
 		return result, err
 	}

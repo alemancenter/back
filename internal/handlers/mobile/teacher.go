@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -129,4 +130,41 @@ func (h *Handler) Generate(c *fiber.Ctx) error {
 		return fail(c, err)
 	}
 	return utils.Created(c, "جاهز", generation(out.ID, out.ToolType, out.Title, out.Output, out.Model, out.CreatedAt))
+}
+
+var generationReasons = map[string]string{"offensive": "مسيء أو غير لائق", "wrong": "خطأ علمي", "other": "سبب آخر"}
+
+// ReportGeneration sends a generated text to the site's inbox. Google Play asks
+// for a way to report AI output from inside the app.
+func (h *Handler) ReportGeneration(c *fiber.Ctx) error {
+	id, ok := param(c, "id")
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := c.BodyParser(&in); err != nil || !ok || generationReasons[in.Reason] == "" {
+		return utils.BadRequest(c, "اختر سبب البلاغ")
+	}
+	user := c.Locals("user").(*models.User)
+	if signInLimit(c, "aireport", itoa(int(user.ID)), 10, 10*time.Minute) {
+		return tooMany(c, 10*time.Minute)
+	}
+	var row models.TeacherAIGeneration
+	if err := database.DB().Where("user_id = ?", user.ID).First(&row, id).Error; err != nil {
+		return fail(c, err)
+	}
+	if err := database.DB().Create(generationReport(row, in.Reason)).Error; err != nil {
+		return fail(c, err)
+	}
+	return utils.Success(c, "شكرًا لك، وصل بلاغك وسنراجعه", nil)
+}
+
+// generationReport names the text, not the member: the number leads to both
+// while the account exists, and to nobody after it is deleted.
+func generationReport(row models.TeacherAIGeneration, reason string) *models.ContactMessage {
+	text := []rune(row.Output)
+	if len(text) > 4000 {
+		text = append(text[:4000], '…')
+	}
+	return &models.ContactMessage{Name: "بلاغ من التطبيق", Subject: "بلاغ عن نص مولّد بالذكاء الاصطناعي: " + generationReasons[reason],
+		Message: fmt.Sprintf("رقم النص: %d\nالأداة: %s\nالعنوان: %s\n\n%s", row.ID, row.ToolType, row.Title, string(text))}
 }

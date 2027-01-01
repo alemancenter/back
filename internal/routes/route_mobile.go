@@ -27,6 +27,7 @@ func registerMobileRoutes(app *fiber.App, h *Handlers) {
 	auth.Post("/forgot", m.ForgotPassword)
 	auth.Get("/me", middleware.Auth(), m.Me)
 	auth.Put("/me", middleware.Auth(), m.Rename)
+	auth.Post("/verify/resend", middleware.Auth(), m.ResendVerification)
 	auth.Post("/delete/code", middleware.Auth(), m.DeleteCode)
 	auth.Post("/delete", middleware.Auth(), m.DeleteAccount)
 
@@ -46,6 +47,9 @@ func registerMobileRoutes(app *fiber.App, h *Handlers) {
 	read.Get("/files", m.Files)
 
 	read.Get("/teacher", middleware.Auth(), m.Teacher)
+	// Before the group, whose subscription check covers everything under /teacher:
+	// a text can still be reported after the subscription ends.
+	read.Post("/teacher/ai/:id/report", middleware.Auth(), m.ReportGeneration)
 	teacher := read.Group("/teacher", middleware.Auth(), middleware.RequireVerifiedEmail(), m.ActiveTeacher())
 	teacher.Get("/files", m.TeacherFiles)
 	teacher.Get("/files/:id/download", h.TeacherSubscription.DownloadPremiumVaultFile)
